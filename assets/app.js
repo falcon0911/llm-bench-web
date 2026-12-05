@@ -117,8 +117,9 @@
     if (!h || h === 'localhost' || h === '::1') return;
     const isPrivate = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(h) || /\.local$/i.test(h);
     if (!isPrivate) return; // 公网页面保持 127.0.0.1，指向访问者自己的 runner
-    const port = location.port === '18787' ? '' : ':18787';
-    $('#runnerUrl').value = location.protocol + '//' + h + port;
+    $('#runnerUrl').value = location.port === '18787'
+      ? location.origin
+      : (location.protocol + '//' + h + ':18787');
   }
 
   function applyQuery() {
