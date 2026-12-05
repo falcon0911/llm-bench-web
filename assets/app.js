@@ -110,6 +110,8 @@
 
   function maybeAutoRunner() {
     const q = new URLSearchParams(location.search);
+    // 直接打开 runner 托管的页面时，默认就是 Runner 模式，省一次切换
+    if (!q.has('runMode') && location.port === '18787') $('#runMode').value = 'runner';
     if (q.has('runnerUrl')) return;
     const h = location.hostname;
     if (!h || h === 'localhost' || h === '::1') return;
