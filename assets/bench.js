@@ -231,9 +231,9 @@
     else { result.promptTokens = estimateTokens(promptText); result.promptTokenSource = 'estimate'; }
     if (usage.completion_tokens != null) { result.outputTokens = usage.completion_tokens; result.outputTokenSource = 'usage'; }
     else { result.outputTokens = estimateTokens((result.content || '') + (result.reasoning || '')); result.outputTokenSource = 'estimate'; }
-    result.decodeMs = result.firstMs ? Math.max(0, result.endMs - result.firstMs) : 0;
+    result.decodeMs = result.firstMs ? Math.max(result.endMs - result.firstMs, 1) : 0;
     if (!result.firstMs) { result.firstMs = result.endMs; result.ttftMs = result.endMs - result.startMs; }
-    result.streamTps = result.decodeMs > 0 ? (Math.max(result.outputTokens, 1) - 1) / (result.decodeMs / 1000) : 0;
+    result.streamTps = result.decodeMs > 0 ? (result.outputTokens || 0) / (result.decodeMs / 1000) : 0;
     return result;
   }
 
@@ -332,11 +332,12 @@
     return finalize(result, promptText, cfg);
   }
 
-  function aggregateCell(requests, concurrency, contextTokens) {
+  function aggregateCell(requests, concurrency, contextTokens, networkLatencyMs) {
     const valid = requests.filter(r => r.ok && !r.loop);
     const starts = valid.map(r => r.startMs);
     const ends = valid.map(r => r.endMs);
     const firsts = valid.map(r => r.firstMs).filter(v => v > 0);
+    const netMs = Math.max(0, Number(networkLatencyMs) || 0);
     const span = starts.length ? Math.max.apply(null, ends) - Math.min.apply(null, starts) : 0;
     const firstSpan = firsts.length && starts.length ? Math.max.apply(null, firsts) - Math.min.apply(null, starts) : 0;
     const decodeSpan = firsts.length && ends.length ? Math.max.apply(null, ends) - Math.min.apply(null, firsts) : 0;
@@ -347,18 +348,38 @@
     for (const r of valid) for (const v of r.itls) itls.push(v);
     const durations = valid.map(r => r.endMs - r.startMs);
     const streamTpsValues = valid.map(r => r.streamTps).filter(v => Number.isFinite(v));
+    const itlMeans = valid.map(r => (r.itls && r.itls.length) ? mean(r.itls) : null)
+      .filter(v => Number.isFinite(v));
+    const itlAvgForTable = itlMeans.length ? mean(itlMeans) : mean(itls);
+
+    // 对齐 llm_test_backend.py：客户端 prefill = 首 token 跨度 - 网络延迟；
+    // 若所有请求都有服务端 prefill/decode timing（Ollama/llama.cpp），改用服务端时间。
+    const serverPrefills = valid.map(r => r.serverPrefillMs).filter(v => Number.isFinite(v) && v > 0);
+    const serverDecodes = valid.map(r => r.serverDecodeMs).filter(v => Number.isFinite(v) && v > 0);
+    const useServerPrefill = valid.length > 0 && serverPrefills.length === valid.length;
+    const useServerDecode = valid.length > 0 && serverDecodes.length === valid.length;
+    const clientPrefillMs = Math.max(firstSpan - netMs, 1);
+    const prefillMs = useServerPrefill ? Math.max.apply(null, serverPrefills) : clientPrefillMs;
+    const decodeMs = useServerDecode ? Math.max.apply(null, serverDecodes) : Math.max(decodeSpan, 1);
+    const totalSpanMs = Math.max(span - netMs, 1);
+
     const metrics = {
       count: requests.length, ok: valid.length,
       promptTokens: promptTokens, outputTokens: outTokens,
       ttftAvg: mean(ttfts), ttftP50: percentile(ttfts, 50), ttftP90: percentile(ttfts, 90), ttftP99: percentile(ttfts, 99),
-      itlAvg: mean(itls), itlP50: percentile(itls, 50), itlP90: percentile(itls, 90), itlP99: percentile(itls, 99),
+      itlAvg: itlAvgForTable, itlPooledAvg: mean(itls), itlP50: percentile(itls, 50), itlP90: percentile(itls, 90), itlP99: percentile(itls, 99),
       itlCv: (function () { const m = mean(itls); if (!m) return null; const sd = Math.sqrt(itls.reduce((s, v) => s + (v - m) * (v - m), 0) / itls.length); return sd / m * 100; })(),
       streamTps: mean(streamTpsValues),
-      wallTps: decodeSpan > 0 ? outTokens / (decodeSpan / 1000) : 0,
-      e2eTps: span > 0 ? outTokens / (span / 1000) : 0,
-      prefillTps: firstSpan > 0 ? promptTokens / (firstSpan / 1000) : 0,
+      wallTps: decodeMs > 0 ? outTokens / (decodeMs / 1000) : 0,
+      e2eTps: totalSpanMs > 0 ? outTokens / (totalSpanMs / 1000) : 0,
+      prefillTps: prefillMs > 0 ? promptTokens / (prefillMs / 1000) : 0,
+      prefillTimeMs: prefillMs,
+      decodeTimeMs: decodeMs,
+      networkLatencyMs: netMs,
+      prefillSource: useServerPrefill ? 'server' : (netMs > 0 ? 'client_latency_adjusted' : 'client'),
+      decodeSource: useServerDecode ? 'server' : 'client',
       effectiveConcurrency: span > 0 ? durations.reduce((a, b) => a + b, 0) / span : 0,
-      spanMs: span, decodeSpanMs: decodeSpan,
+      spanMs: span, decodeSpanMs: decodeSpan, prefillSpanMs: firstSpan,
       successRate: requests.length ? valid.length / requests.length : 0
     };
     let status = 'ok';
@@ -370,6 +391,7 @@
         ok: r.ok, loop: r.loop, error: r.error, startMs: r.startMs, firstMs: r.firstMs, endMs: r.endMs,
         ttftMs: r.ttftMs, decodeMs: r.decodeMs, promptTokens: r.promptTokens, outputTokens: r.outputTokens,
         promptTokenSource: r.promptTokenSource, outputTokenSource: r.outputTokenSource, streamTps: r.streamTps,
+        serverPrefillMs: r.serverPrefillMs || 0, serverDecodeMs: r.serverDecodeMs || 0,
         itls: r.itls.slice(0, 4000), loopInfo: r.loopInfo || null, httpStatus: r.httpStatus
       })),
       metrics: metrics, status: status, ts: Date.now()

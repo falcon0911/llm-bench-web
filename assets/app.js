@@ -9,7 +9,7 @@
     running: false, aborted: false, cells: [], config: null,
     runId: '', startedAt: 0, done: 0, total: 0,
     charsPerToken: 4, history: [], view: 'live',
-    streamAbort: null, external: null, mode: 'direct'
+    streamAbort: null, external: null, mode: 'direct', networkLatencyMs: 0
   };
 
   const COLORS = ['#4f8cff', '#22d3ee', '#a78bfa', '#34d399', '#f5b942', '#f87171', '#f472b6', '#93c5fd'];
@@ -140,7 +140,8 @@
     const set = (id, key) => { if (q.has(key)) $('#' + id).value = q.get(key); };
     set('host', 'host'); set('path', 'path'); set('model', 'model');
     set('concurrency', 'conc'); set('contexts', 'ctx'); set('maxTokens', 'max');
-    set('repeats', 'reps'); set('timeout', 'timeout'); set('runnerUrl', 'runnerUrl');
+    set('repeats', 'reps'); set('timeout', 'timeout'); set('cooldown', 'cooldown'); set('runnerUrl', 'runnerUrl');
+    set('runMode', 'mode');
     if (q.get('runner') === '1') $('#runMode').value = 'runner';
     updateUrlPreview();
     if (q.get('autorun') === '1') setTimeout(() => $('#btnStart').click(), 350);
@@ -221,6 +222,7 @@
     state.config = cfg; state.startedAt = Date.now(); state.done = 0;
     state.total = cfg.concurrency.length * cfg.contexts.length * cfg.repeats;
     state.charsPerToken = 4;
+    state.networkLatencyMs = 0;
     state.runId = 'r' + Date.now().toString(36);
     state.external = new AbortController();
     state.streamAbort = null;
@@ -251,6 +253,12 @@
   }
 
   async function runDirect(cfg) {
+    state.networkLatencyMs = await measureNetworkLatency(cfg);
+    if (state.networkLatencyMs > 0) {
+      log('网络延迟（/models 探针）：' + state.networkLatencyMs.toFixed(2) + ' ms，prefill 时间将扣除', 'info');
+    } else {
+      log('网络延迟探针为 0（/models 不可达或无 CORS），prefill 不扣除', 'warn');
+    }
     if (cfg.calibrate) await calibrate(cfg);
     if (cfg.warmup) await warmup(cfg);
     for (const ctx of cfg.contexts) {
@@ -267,6 +275,27 @@
         }
       }
     }
+  }
+
+  async function measureNetworkLatency(cfg) {
+    let url;
+    try { url = B.modelsUrl(cfg.host, cfg.path); } catch (e) { return 0; }
+    const samples = [];
+    for (let i = 0; i < 3; i++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const t0 = performance.now();
+      try {
+        const resp = await fetch(url, { headers: B.buildHeaders(cfg), signal: ctrl.signal, cache: 'no-store' });
+        await resp.text();
+        if (resp.ok) samples.push(performance.now() - t0);
+      } catch (e) { /* 探针失败按 0 处理 */ }
+      finally { clearTimeout(timer); }
+    }
+    if (!samples.length) return 0;
+    let sorted = samples.slice().sort((a, b) => a - b);
+    if (sorted.length >= 3) sorted = sorted.slice(1, -1);
+    return sorted.reduce((a, b) => a + b, 0) / sorted.length;
   }
 
   async function calibrate(cfg) {
@@ -302,7 +331,7 @@
       tasks.push(B.request(cfg, prompt).then(r => { r.index = i; return r; }));
     }
     const results = await Promise.all(tasks);
-    const cell = B.aggregateCell(results, conc, ctx);
+    const cell = B.aggregateCell(results, conc, ctx, state.networkLatencyMs);
     cell.repeat = rep;
     cell.label = label;
     if (state.aborted) { cell.cancelled = true; cell.status = 'cancelled'; }
@@ -319,8 +348,8 @@
     } else if (cell.status === 'loop') {
       log('⚠ ' + cell.label + ' · 检测到输出死循环，已熔断', 'warn');
     } else {
-      log('✓ ' + cell.label + ' · TTFT P50 ' + fmtMs(m.ttftP50) + ' · ITL P90 ' + fmtMs(m.itlP90) +
-          ' · 单流 ' + fmtNum(m.streamTps) + ' tok/s · 总吞吐 ' + fmtNum(m.wallTps) + ' tok/s · ' + eff, 'ok');
+      log('✓ ' + cell.label + ' · TTFT 平均 ' + fmtMs(m.ttftAvg) + ' · ITL 平均 ' + fmtMs(m.itlAvg) +
+          ' · Prefill ' + fmtCompact(m.prefillTps) + ' tok/s · 单流 ' + fmtNum(m.streamTps) + ' tok/s · 总吞吐 ' + fmtNum(m.wallTps) + ' tok/s · ' + eff, 'ok');
     }
   }
 
@@ -431,7 +460,7 @@
     }
     const peak = Math.max.apply(null, valid.map(c => c.metrics.wallTps || 0));
     const prefillPeak = Math.max.apply(null, valid.map(c => c.metrics.prefillTps || 0));
-    const ttfts = valid.map(c => c.metrics.ttftP50).filter(v => v > 0);
+    const ttfts = valid.map(c => c.metrics.ttftAvg).filter(v => v > 0);
     const maxEff = Math.max.apply(null, valid.map(c => c.metrics.effectiveConcurrency || 0));
     const ok = cells.reduce((s, c) => s + c.metrics.ok, 0);
     const total = cells.reduce((s, c) => s + c.metrics.count, 0);
@@ -457,9 +486,9 @@
         '<td>' + cell.concurrency + '</td>' +
         '<td>' + fmtCtx(cell.contextTokens) + (cell.repeat ? ' <span class="dim">#' + (cell.repeat + 1) + '</span>' : '') + '</td>' +
         '<td class="' + (m.ok < m.count ? 'warn' : '') + '">' + (m.ok || 0) + '/' + (m.count || 0) + '</td>' +
-        '<td>' + fmtMs(m.ttftP50) + '</td>' +
+        '<td>' + fmtMs(m.ttftAvg) + '</td>' +
         '<td>' + fmtMs(m.ttftP90) + '</td>' +
-        '<td>' + fmtMs(m.itlP50) + '</td>' +
+        '<td>' + fmtMs(m.itlAvg) + '</td>' +
         '<td>' + fmtMs(m.itlP90) + '</td>' +
         '<td>' + fmtCompact(m.prefillTps) + '</td>' +
         '<td>' + fmtNum(m.streamTps) + '</td>' +
@@ -536,8 +565,25 @@
     $('#matrixEmpty').style.display = cells.length ? 'none' : 'block';
     if (!cells.length) return;
 
+    const table = $('#matrixTable');
+    const compact = concs.length > 10;
+    table.classList.toggle('compact', compact);
+    let colgroup = table.querySelector('colgroup');
+    if (!colgroup) {
+      colgroup = document.createElement('colgroup');
+      table.insertBefore(colgroup, table.firstChild);
+    }
+    if (compact) {
+      const per = (87.5 / concs.length).toFixed(4);
+      colgroup.innerHTML = '<col style="width:5.5%"><col style="width:6.6%">' +
+        concs.map(() => '<col style="width:' + per + '%">').join('');
+    } else {
+      colgroup.innerHTML = '<col class="ctx-col"><col class="prefill-col">' + concs.map(() => '<col>').join('');
+    }
+
     const trh = document.createElement('tr');
-    trh.innerHTML = '<th>提示词长度 (tokens)</th><th>Prefill (' + (concs.length ? 'C' + concs[0] : '—') + ')</th>' +
+    trh.innerHTML = '<th title="提示词长度 (tokens)">' + (compact ? '上下文' : '提示词长度 (tokens)') + '</th>' +
+      '<th title="Prefill at C' + (concs.length ? concs[0] : '?') + '">' + (compact ? 'Prefill' : 'Prefill (C' + (concs.length ? concs[0] : '—') + ')') + '</th>' +
       concs.map(c => '<th>C' + c + '</th>').join('');
     head.appendChild(trh);
 
@@ -550,13 +596,13 @@
       const ctxTd = document.createElement('td');
       ctxTd.className = 'ctx-cell';
       ctxTd.innerHTML = fmtCtx(ctx) + '<small>' +
-        (bm && bm.promptTokens ? fmtNum(bm.promptTokens, 0) + ' prompt tokens' : '&nbsp;') + '</small>';
+        (bm && bm.promptTokens ? fmtNum(bm.promptTokens, 0) + ' tok' : '&nbsp;') + '</small>';
       tr.appendChild(ctxTd);
 
       const ptd = document.createElement('td');
       ptd.className = 'matrix-cell prefill-cell';
       if (bm && bm.ok > 0) {
-        ptd.innerHTML = '<strong>' + fmtCompact(bm.prefillTps) + '</strong><small>TTFT ' + fmtMs(bm.ttftP50) + '</small>';
+        ptd.innerHTML = '<strong>' + fmtCompact(bm.prefillTps) + '</strong><small>TTFT ' + fmtMs(bm.ttftAvg) + '</small>';
         if (base) ptd.addEventListener('click', () => showDetail(base));
       } else {
         ptd.classList.add('empty');
@@ -572,9 +618,17 @@
           const m = cell.metrics;
           const heat = 0.04 + 0.18 * (m.wallTps || 0) / maxWall;
           td.style.background = 'rgba(79,140,255,' + heat.toFixed(3) + ')';
-          td.innerHTML = '<strong>' + fmtNum(m.wallTps) + '</strong><small><span class="dot ' + cell.status + '"></span>' +
-            '单流 ' + fmtNum(m.streamTps) + ' · P ' + fmtCompact(m.prefillTps) + ' · TTFT ' + fmtMs(m.ttftP50) + '</small>';
-          td.title = '点击查看逐请求详情';
+          if (compact) {
+            td.innerHTML = '<strong>' + compactTps(m.wallTps) + '</strong>';
+          } else {
+            td.innerHTML = '<strong>' + fmtNum(m.wallTps) + '</strong>' +
+              '<small><span class="dot ' + cell.status + '"></span>TTFT ' + fmtMs(m.ttftAvg) + ' · ITL ' + fmtMs(m.itlAvg) + '</small>' +
+              '<small>P ' + fmtCompact(m.prefillTps) + ' · 单流 ' + fmtNum(m.streamTps) + '</small>';
+          }
+          td.title = 'C' + conc + ' × ' + fmtCtx(ctx) + '\n' +
+            '墙钟 ' + fmtNum(m.wallTps) + ' tok/s · 单流 ' + fmtNum(m.streamTps) + ' tok/s\n' +
+            'TTFT ' + fmtMs(m.ttftAvg) + ' · ITL ' + fmtMs(m.itlAvg) + ' · Prefill ' + fmtCompact(m.prefillTps) + ' tok/s\n' +
+            '点击查看逐请求详情';
           td.addEventListener('click', () => showDetail(cell));
         } else {
           td.classList.add('empty');
@@ -603,7 +657,7 @@
       xLabels: ctxs.map(fmtCtx),
       series: concs.map((conc, i) => ({
         name: conc + 'C', color: COLORS[i % COLORS.length],
-        values: ctxs.map(ctx => { const c = matrixCellFor(conc, ctx, true); return c ? c.metrics.ttftP50 : null; })
+        values: ctxs.map(ctx => { const c = matrixCellFor(conc, ctx, true); return c ? c.metrics.ttftAvg : null; })
       })),
       fmt: v => fmtMs(v)
     });
@@ -785,7 +839,7 @@
       '<tr><td>TTFT</td><td>' + fmtMs(m.ttftP50) + '</td><td>' + fmtMs(m.ttftP90) + '</td><td>' + fmtMs(m.ttftP99) + '</td><td>' + fmtMs(m.ttftAvg) + '</td></tr>' +
       '<tr><td>ITL</td><td>' + fmtMs(m.itlP50) + '</td><td>' + fmtMs(m.itlP90) + '</td><td>' + fmtMs(m.itlP99) + '</td><td>' + fmtMs(m.itlAvg) + '</td></tr>' +
       '</tbody></table>';
-    html += '<div class="formula">Prefill ' + fmtCompact(m.prefillTps) + ' tok/s · 单流 decode ' + fmtNum(m.streamTps) + ' tok/s · 墙钟 ' + fmtNum(m.wallTps) + ' tok/s · E2E ' + fmtNum(m.e2eTps) +
+    html += '<div class="formula">Prefill ' + fmtCompact(m.prefillTps) + ' tok/s (' + fmtMs(m.prefillTimeMs) + ', 网络 −' + fmtMs(m.networkLatencyMs) + ') · 单流 decode ' + fmtNum(m.streamTps) + ' tok/s · 墙钟 ' + fmtNum(m.wallTps) + ' tok/s · E2E ' + fmtNum(m.e2eTps) +
       ' tok/s · 有效并发 ' + fmtEff(cell) + (m.itlCv != null ? ' · ITL CV ' + fmtNum(m.itlCv) + '%' : '') + '</div>';
     html += '<h4>逐请求</h4><table><thead><tr><th>#</th><th>状态</th><th>TTFT</th><th>输出</th><th>时长</th><th>单流 tok/s</th><th>错误</th></tr></thead><tbody>';
     (cell.requests || []).forEach((r, i) => {
@@ -805,7 +859,7 @@
       <h4>这个页面测什么</h4>
       <p>从浏览器（或本地 Runner）直接向 OpenAI 兼容接口发压测请求，测的是<strong>客户端视角的端到端推理性能</strong>：网络、网关、排队、引擎全部算在内。</p>
       <h4>指标定义</h4>
-      <div class="formula">TTFT = 第一个有效 token 到达时刻 − 请求发出时刻<br>ITL  = 相邻两个流式 chunk 的到达间隔（chunk 可能含多个 token）<br>Prefill tok/s = Σ prompt_tokens / (max(首 token 时刻) − min(开始时刻))<br>单流 tok/s = (completion_tokens − 1) / (最后 token 时刻 − 首 token 时刻)<br>墙钟 tok/s = Σ completion_tokens / (max(结束) − min(首 token))<br>有效并发 = Σ(请求时长) / (max(结束) − min(开始))</div>
+      <div class="formula">TTFT = 第一个有效 token 到达时刻 − 请求发出时刻（表格显示平均值）<br>ITL  = 相邻两个流式 chunk 的到达间隔（chunk 可能含多个 token，表格显示平均值）<br>网络延迟 = GET /v1/models 3 次、去掉极值后取均值<br>Prefill tok/s = Σ prompt_tokens / (max(首 token 时刻) − min(开始时刻) − 网络延迟)<br>单流 tok/s = completion_tokens / (最后 token 时刻 − 首 token 时刻)<br>墙钟 tok/s = Σ completion_tokens / (max(结束) − min(首 token))<br>有效并发 = Σ(请求时长) / (max(结束) − min(开始))</div>
       <p>墙钟吞吐刻意不做「各请求 tok/s 相加」——并发请求起止交错，相加会虚高 30%～80%。</p>
       <h4>提示词如何生成</h4>
       <p>按目标 token 数用固定英文语料填充，并在开头加唯一 nonce，避免前缀缓存命中。若勾选校准，会先发一个探针请求，用服务端返回的 <code>usage.prompt_tokens</code> 反推「字符/token」比例；否则按 4 字符/token 估算。</p>
@@ -907,16 +961,18 @@
   function exportCsv() {
     if (!state.cells.length) return toast('还没有数据');
     const rows = [[
-      'concurrency', 'context_tokens', 'repeat', 'ok', 'total', 'ttft_p50_ms', 'ttft_p90_ms',
-      'itl_p50_ms', 'itl_p90_ms', 'prefill_tps', 'stream_tps', 'wall_tps', 'e2e_tps', 'effective_concurrency',
+      'concurrency', 'context_tokens', 'repeat', 'ok', 'total', 'ttft_avg_ms', 'ttft_p50_ms', 'ttft_p90_ms',
+      'itl_avg_ms', 'itl_p50_ms', 'itl_p90_ms', 'prefill_ms', 'prefill_tps', 'decode_ms',
+      'stream_tps', 'wall_tps', 'e2e_tps', 'effective_concurrency', 'network_latency_ms',
       'prompt_tokens', 'output_tokens', 'status'
     ]];
     for (const c of state.cells) {
       const m = c.metrics || {};
       rows.push([c.concurrency, c.contextTokens, (c.repeat || 0) + 1, m.ok, m.count,
-        round(m.ttftP50), round(m.ttftP90), round(m.itlP50), round(m.itlP90),
-        round(m.prefillTps, 2), round(m.streamTps, 2), round(m.wallTps, 2), round(m.e2eTps, 2), round(m.effectiveConcurrency, 2),
-        m.promptTokens, m.outputTokens, c.status]);
+        round(m.ttftAvg), round(m.ttftP50), round(m.ttftP90), round(m.itlAvg), round(m.itlP50), round(m.itlP90),
+        round(m.prefillTimeMs), round(m.prefillTps, 2), round(m.decodeTimeMs),
+        round(m.streamTps, 2), round(m.wallTps, 2), round(m.e2eTps, 2), round(m.effectiveConcurrency, 2),
+        round(m.networkLatencyMs), m.promptTokens, m.outputTokens, c.status]);
     }
     const csv = '\ufeff' + rows.map(r => r.join(',')).join('\n');
     download('llm-bench-' + stamp() + '.csv', csv, 'text/csv');
@@ -938,10 +994,10 @@
   async function copyMarkdown() {
     if (!state.cells.length) return toast('还没有数据');
     const sorted = state.cells.slice().sort((a, b) => a.contextTokens - b.contextTokens || a.concurrency - b.concurrency);
-    let md = '| 并发 | 上下文 | TTFT P50 | ITL P90 | Prefill tok/s | 单流 tok/s | 墙钟 tok/s | 有效并发 |\n|---|---|---|---|---|---|---|---|\n';
+    let md = '| 并发 | 上下文 | TTFT 平均 | ITL 平均 | Prefill tok/s | 单流 tok/s | 墙钟 tok/s | 有效并发 |\n|---|---|---|---|---|---|---|---|\n';
     for (const c of sorted) {
       const m = c.metrics || {};
-      md += '| ' + c.concurrency + ' | ' + fmtCtx(c.contextTokens) + ' | ' + fmtMs(m.ttftP50) + ' | ' + fmtMs(m.itlP90) +
+      md += '| ' + c.concurrency + ' | ' + fmtCtx(c.contextTokens) + ' | ' + fmtMs(m.ttftAvg) + ' | ' + fmtMs(m.itlAvg) +
         ' | ' + fmtCompact(m.prefillTps) + ' | ' + fmtNum(m.streamTps) + ' | ' + fmtNum(m.wallTps) + ' | ' + fmtEff(c) + ' |\n';
     }
     try { await navigator.clipboard.writeText(md); toast('Markdown 已复制'); }
@@ -1013,6 +1069,11 @@
     if (v >= 10000) return (v / 1000).toFixed(1) + 'k';
     if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
     return v.toFixed(0);
+  }
+  function compactTps(v) {
+    if (v == null || !Number.isFinite(v)) return '—';
+    if (v >= 10000) return (v / 1000).toFixed(1) + 'k';
+    return String(Math.round(v));
   }
   function fmtMs(v) { if (v == null || !Number.isFinite(v)) return '—'; if (v >= 1000) return (v / 1000).toFixed(2) + 's'; if (v < 10) return v.toFixed(1) + 'ms'; return v.toFixed(0) + 'ms'; }
   function round(v, d) { return (v == null || !Number.isFinite(v)) ? '' : Number(v).toFixed(d == null ? 2 : d); }

@@ -16,13 +16,15 @@
 - **指标**：TTFT（P50/P90/P99）、ITL（P50/P90/P99、CV）、单流 decode、墙钟 decode、E2E 吞吐、有效并发 (X/Y)*
 - **提示词 token 校准**：用服务端返回的 usage.prompt_tokens 反推字符/token 比例；每条提示词带唯一 nonce，避免前缀缓存命中
 - **死循环熔断**：末尾周期性重复检测，命中即中止并标记失败
-- **矩阵总览**：行 = 上下文，列 = Prefill(C1) + C1…Cn；每格显示墙钟吞吐、单流、Prefill、TTFT，点格看详情
+- **矩阵总览**：行 = 上下文，列 = Prefill(C1) + C1…Cn；32 列自动紧凑，一屏放下不横向拖动；点格看详情
 - **结果**：5 张曲线、明细表、逐请求详情、CSV/JSON 导出、Markdown 复制、localStorage 历史（最多 8 条）
 - **兼容**：OpenAI 兼容接口（vLLM / SGLang / llama.cpp server / LM Studio 等）与 Ollama /api/chat
 
 ## 界面
 
 ![矩阵总览](screenshots/matrix.png)
+
+![32 并发紧凑矩阵（无横向滚动）](screenshots/matrix-32.png)
 
 ![矩阵曲线](screenshots/charts.png)
 
@@ -82,15 +84,18 @@ llm_decode_bench.py --port 8000 --api-key *** \
 
 | 指标 | 公式 / 说明 |
 |---|---|
-| TTFT | t_first,i − t_start,i，再取 P50/P90/P99 |
-| ITL | 相邻流式 chunk 到达间隔；chunk 可能含多个 token，属于近似值 |
-| 单流 tok/s | (completion_tokens − 1) / (t_end,i − t_first,i) |
-| 墙钟 decode | Σ completion_tokens / (max(t_end) − min(t_first))，**不做单流相加** |
-| E2E 吞吐 | Σ completion_tokens / (max(t_end) − min(t_start)) |
-| Prefill 吞吐 | Σ prompt_tokens / (max(t_first) − min(t_start)) |
+| TTFT | t_first,i − t_start,i；表格显示平均值，同时保留 P50/P90/P99 |
+| ITL | 相邻流式 chunk 到达间隔；表格显示平均值，同时保留 P50/P90/P99 |
+| 网络延迟 | GET /v1/models 探测 3 次，去掉极值后取均值（对齐 llm_test_backend.py） |
+| 单流 tok/s | completion_tokens / max(t_end,i − t_first,i, 1ms) |
+| 墙钟 decode | Σ completion_tokens / max(max(t_end) − min(t_first), 1ms)，**不做单流相加** |
+| E2E 吞吐 | Σ completion_tokens / max(max(t_end) − min(t_start) − 网络延迟, 1ms) |
+| Prefill 吞吐 | Σ prompt_tokens / max(max(t_first) − min(t_start) − 网络延迟, 1ms) |
 | 有效并发 | Σ(t_end,i − t_start,i) / (max(t_end) − min(t_start))；低于配置并发 80% 时标 (X/Y)* |
 
 token 数优先取服务端 usage（流式需服务端支持 stream_options.include_usage）；拿不到时按字符估算，并在明细里标 ≈。
+
+表格口径对齐本地 `llm_speedtest/python/llm_test_backend.py`：TTFT / ITL 显示平均值（P50/P90/P99 仍保留；其中 ITL 平均 = 各请求 ITL 均值的平均，与 Python 表格一致）；Prefill 时间扣除 `/v1/models` 探测的网络延迟；输出速度 = Σ输出 token / max(max(t_end) − min(t_first), 1ms)；单流速度 = completion_tokens / max(t_end − t_first, 1ms)；Ollama/llama.cpp 有服务端 timing 时优先用服务端 prefill/decode 时间。
 
 ## 部署到 GitHub Pages
 

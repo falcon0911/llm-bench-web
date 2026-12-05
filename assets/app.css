@@ -135,9 +135,11 @@ tbody tr:last-child td{border-bottom:none}
 .empty{padding:34px 16px;text-align:center;color:var(--dim);font-size:13px}
 .footnote{margin-top:10px;font-size:11px;color:var(--dim);line-height:1.6}
 
-.matrix-wrap{max-height:none}
-.matrix-table{min-width:720px}
-.matrix-table th{text-align:center}
+.matrix-wrap{max-height:none;overflow-x:auto}
+.matrix-table{min-width:0;width:100%;table-layout:fixed}
+.matrix-table col.ctx-col{width:96px}
+.matrix-table col.prefill-col{width:96px}
+.matrix-table th{text-align:center;white-space:normal;line-height:1.2}
 .matrix-table th:first-child,.matrix-table td:first-child{text-align:left;position:sticky;left:0;z-index:1;background:#101a2c}
 .matrix-table td{text-align:center;padding:10px 12px}
 .matrix-table tbody tr:hover{background:transparent}
@@ -152,9 +154,18 @@ tbody tr:last-child td{border-bottom:none}
 .matrix-cell .dot.error{background:var(--red)}
 .matrix-cell .dot.loop{background:var(--purple)}
 .matrix-cell .dot.cancelled{background:#94a3b8}
+.matrix-table.compact th,.matrix-table.compact td{padding:5px 3px;font-size:9.5px}
+.matrix-table.compact col.ctx-col{width:64px}
+.matrix-table.compact col.prefill-col{width:78px}
+.matrix-table.compact .matrix-cell{min-width:0}
+.matrix-table.compact .matrix-cell strong{font-size:11px;letter-spacing:0}
+.matrix-table.compact .matrix-cell small{display:none}
+.matrix-table.compact .prefill-cell small{display:block;font-size:9px;margin-top:1px}
+.matrix-table.compact .ctx-cell small{display:none}
+.matrix-table.compact .ctx-cell{font-size:10px}
 .prefill-cell strong{color:#8adfff}
 .ctx-cell{font-weight:600;color:#dbe6f6}
-.ctx-cell small{display:block;color:#6f819b;font-weight:400;font-size:10.5px;margin-top:3px}
+.ctx-cell small{display:block;color:#6f819b;font-weight:400;font-size:10.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:88px}
 
 .tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid}
 .tag.ok{color:#8af0c4;background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.28)}

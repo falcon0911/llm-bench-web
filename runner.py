@@ -147,11 +147,12 @@ def build_url(host: str, path: str) -> str:
 
 class Aggregation:
     @staticmethod
-    def cell(requests, concurrency, context_tokens):
+    def cell(requests, concurrency, context_tokens, network_latency_ms=0.0):
         valid = [r for r in requests if r.get("ok") and not r.get("loop")]
         starts = [r["startMs"] for r in valid]
         ends = [r["endMs"] for r in valid]
         firsts = [r["firstMs"] for r in valid if r.get("firstMs")]
+        net_ms = max(0.0, float(network_latency_ms or 0.0))
         span = (max(ends) - min(starts)) if starts else 0.0
         first_span = (max(firsts) - min(starts)) if firsts and starts else 0.0
         decode_span = (max(ends) - min(firsts)) if firsts and ends else 0.0
@@ -164,10 +165,24 @@ class Aggregation:
         durations = [r["endMs"] - r["startMs"] for r in valid]
         stream_tps_values = [r["streamTps"] for r in valid if r.get("streamTps") is not None]
         m_itl = mean(itls)
+        itl_means = [mean(r.get("itls") or []) for r in valid if r.get("itls")]
+        itl_means = [v for v in itl_means if v is not None]
+        itl_avg_table = mean(itl_means) if itl_means else m_itl
         itl_cv = None
         if m_itl:
             sd = math.sqrt(sum((v - m_itl) ** 2 for v in itls) / len(itls))
             itl_cv = sd / m_itl * 100.0
+
+        server_prefills = [r["serverPrefillMs"] for r in valid
+                           if r.get("serverPrefillMs") and r["serverPrefillMs"] > 0]
+        server_decodes = [r["serverDecodeMs"] for r in valid
+                          if r.get("serverDecodeMs") and r["serverDecodeMs"] > 0]
+        use_server_prefill = bool(valid) and len(server_prefills) == len(valid)
+        use_server_decode = bool(valid) and len(server_decodes) == len(valid)
+        client_prefill_ms = max(first_span - net_ms, 1.0)
+        prefill_ms = max(server_prefills) if use_server_prefill else client_prefill_ms
+        decode_ms = max(server_decodes) if use_server_decode else max(decode_span, 1.0)
+        total_span_ms = max(span - net_ms, 1.0)
         metrics = {
             "count": len(requests),
             "ok": len(valid),
@@ -177,18 +192,25 @@ class Aggregation:
             "ttftP50": percentile(ttfts, 50),
             "ttftP90": percentile(ttfts, 90),
             "ttftP99": percentile(ttfts, 99),
-            "itlAvg": m_itl,
+            "itlAvg": itl_avg_table,
+            "itlPooledAvg": m_itl,
             "itlP50": percentile(itls, 50),
             "itlP90": percentile(itls, 90),
             "itlP99": percentile(itls, 99),
             "itlCv": itl_cv,
             "streamTps": mean(stream_tps_values),
-            "wallTps": (out_tokens / (decode_span / 1000.0)) if decode_span > 0 else 0.0,
-            "e2eTps": (out_tokens / (span / 1000.0)) if span > 0 else 0.0,
-            "prefillTps": (prompt_tokens / (first_span / 1000.0)) if first_span > 0 else 0.0,
+            "wallTps": (out_tokens / (decode_ms / 1000.0)) if decode_ms > 0 else 0.0,
+            "e2eTps": (out_tokens / (total_span_ms / 1000.0)) if total_span_ms > 0 else 0.0,
+            "prefillTps": (prompt_tokens / (prefill_ms / 1000.0)) if prefill_ms > 0 else 0.0,
+            "prefillTimeMs": prefill_ms,
+            "decodeTimeMs": decode_ms,
+            "networkLatencyMs": net_ms,
+            "prefillSource": "server" if use_server_prefill else ("client_latency_adjusted" if net_ms > 0 else "client"),
+            "decodeSource": "server" if use_server_decode else "client",
             "effectiveConcurrency": (sum(durations) / span) if span > 0 else 0.0,
             "spanMs": span,
             "decodeSpanMs": decode_span,
+            "prefillSpanMs": first_span,
             "successRate": (len(valid) / len(requests)) if requests else 0.0,
         }
         if any(r.get("loop") for r in requests):
@@ -229,6 +251,7 @@ class BenchRun:
         self.repeats = int(cfg.get("repeats") or 1)
         self.total = len(self.concurrency) * len(self.contexts) * self.repeats
         self.timeout = max(5, int(cfg.get("timeoutSec") or 600))
+        self.network_latency_ms = 0.0
 
     # ---------- prompt ----------
     def _filler(self, chars, seed):
@@ -284,6 +307,54 @@ class BenchRun:
             headers["Authorization"] = "Bearer " + key
         return headers
 
+    def _models_url(self):
+        parts = urlsplit(self.url)
+        p = parts.path
+        if "/api/chat" in p:
+            p = "/api/tags"
+        else:
+            p = re.sub(r"/chat/completions.*$", "", p)
+            p = re.sub(r"/completions.*$", "", p)
+            if p and not p.endswith("/v1") and "/v1" in p:
+                p = p[:p.index("/v1") + 3]
+            p = (p or "/v1") + "/models"
+        return parts.scheme + "://" + parts.netloc + p
+
+    def _measure_network_latency(self):
+        """GET /v1/models 3 次，去掉最小/最大后取均值；与 llm_test_backend.py 一致。"""
+        url = self._models_url()
+        parts = urlsplit(url)
+        samples = []
+        for _ in range(3):
+            conn = None
+            try:
+                if parts.scheme == "https":
+                    conn = HTTPSConnection(parts.hostname, parts.port or 443, timeout=8,
+                                           context=ssl.create_default_context())
+                else:
+                    conn = HTTPConnection(parts.hostname, parts.port or 80, timeout=8)
+                headers = self._headers()
+                headers.pop("Content-Type", None)
+                t0 = time.perf_counter()
+                conn.request("GET", parts.path, headers=headers)
+                resp = conn.getresponse()
+                resp.read()
+                if resp.status == 200:
+                    samples.append((time.perf_counter() - t0) * 1000.0)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        if not samples:
+            return 0.0
+        if len(samples) >= 3:
+            samples = sorted(samples)[1:-1]
+        return sum(samples) / len(samples)
+
     def _chat(self, prompt_text, max_tokens, stream=True, timeout=None, loop_guard=None):
         result = {
             "ok": False, "loop": False, "error": "", "content": "", "reasoning": "",
@@ -291,6 +362,7 @@ class BenchRun:
             "promptTokens": 0, "outputTokens": 0, "itls": [], "usage": None,
             "promptTokenSource": "estimate", "outputTokenSource": "estimate",
             "streamTps": 0.0, "httpStatus": 0, "loopInfo": None,
+            "serverPrefillMs": 0.0, "serverDecodeMs": 0.0,
         }
         if loop_guard is None:
             loop_guard = bool(self.cfg.get("loopGuard", True))
@@ -410,6 +482,10 @@ class BenchRun:
             if result["usage"] is None:
                 result["usage"] = {}
             result["usage"]["completion_tokens"] = data["eval_count"]
+        if data.get("prompt_eval_duration") is not None:
+            result["serverPrefillMs"] = float(data["prompt_eval_duration"]) / 1e6
+        if data.get("eval_duration") is not None:
+            result["serverDecodeMs"] = float(data["eval_duration"]) / 1e6
 
     def _finalize(self, result, prompt_text):
         usage = result.get("usage") or {}
@@ -424,11 +500,11 @@ class BenchRun:
         else:
             result["outputTokens"] = estimate_tokens(result["content"] + result["reasoning"])
         if result["firstMs"]:
-            result["decodeMs"] = max(0.0, result["endMs"] - result["firstMs"])
+            result["decodeMs"] = max(result["endMs"] - result["firstMs"], 1.0)
         else:
             result["firstMs"] = result["endMs"]
             result["ttftMs"] = result["endMs"] - result["startMs"]
-        result["streamTps"] = ((max(result["outputTokens"], 1) - 1) / (result["decodeMs"] / 1000.0)
+        result["streamTps"] = ((result["outputTokens"] or 0) / (result["decodeMs"] / 1000.0)
                                if result["decodeMs"] > 0 else 0.0)
         result["itls"] = result["itls"][:4000]
         return result
@@ -469,11 +545,16 @@ class BenchRun:
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
             futures = [pool.submit(self._chat, p, output_tokens, True, self.timeout) for p in prompts]
             requests = [f.result() for f in futures]
-        return Aggregation.cell(requests, concurrency, context_tokens)
+        return Aggregation.cell(requests, concurrency, context_tokens, self.network_latency_ms)
 
     def run(self):
         try:
             self._log("Runner 开始：%s · 模型 %s" % (self.url, self.cfg.get("model")), "info")
+            self.network_latency_ms = self._measure_network_latency()
+            if self.network_latency_ms > 0:
+                self._log("网络延迟（/models 探针）：%.2f ms，prefill 时间将扣除" % self.network_latency_ms, "info")
+            else:
+                self._log("网络延迟探针为 0（/models 不可达），prefill 不扣除", "warn")
             if self.cfg.get("calibrate"):
                 self._calibrate()
             if self.cfg.get("warmup"):

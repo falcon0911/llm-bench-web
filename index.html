@@ -132,7 +132,7 @@
   <section class="stats" id="stats">
     <div class="stat"><span class="stat-label">峰值总吞吐</span><strong id="statTput">—</strong><small>tok/s · 墙钟</small></div>
     <div class="stat"><span class="stat-label">峰值 Prefill</span><strong id="statPrefill">—</strong><small>tok/s · prompt/TTFT</small></div>
-    <div class="stat"><span class="stat-label">最低 TTFT P50</span><strong id="statTtft">—</strong><small>ms · 首 token</small></div>
+    <div class="stat"><span class="stat-label">最低 TTFT 平均</span><strong id="statTtft">—</strong><small>ms · 首 token</small></div>
     <div class="stat"><span class="stat-label">最大有效并发</span><strong id="statConc">—</strong><small>Little's Law</small></div>
     <div class="stat"><span class="stat-label">请求成功率</span><strong id="statOk">—</strong><small>成功 / 总数</small></div>
   </section>
@@ -149,7 +149,7 @@
       </table>
       <div class="empty" id="matrixEmpty">还没有数据。完成一格后这里会自动出现矩阵。</div>
     </div>
-    <div class="footnote">Prefill 列取最小并发（通常是 C1）的冷启动值；C1…Cn 大数字为系统墙钟吞吐，小字为单流 / Prefill / TTFT。点单元格查看逐请求详情。</div>
+    <div class="footnote">Prefill 列取最小并发（通常是 C1）的冷启动值，已按 llm_test_backend.py 口径扣除 /v1/models 网络延迟；C1…Cn 大数字为墙钟吞吐，小字为 TTFT 平均 / ITL 平均；列多时自动紧凑，悬停看数值、点单元格看逐请求详情。</div>
   </section>
 
   <section class="card" id="chartsCard">
@@ -158,7 +158,7 @@
       <span class="hint">悬停查看具体数值</span>
     </div>
     <div class="charts-grid">
-      <div class="chart-box"><div class="chart-title">TTFT P50 vs 上下文</div><canvas id="chartTtft"></canvas></div>
+      <div class="chart-box"><div class="chart-title">TTFT 平均 vs 上下文</div><canvas id="chartTtft"></canvas></div>
       <div class="chart-box"><div class="chart-title">墙钟总吞吐 vs 并发</div><canvas id="chartTput"></canvas></div>
       <div class="chart-box"><div class="chart-title">单流 decode vs 并发</div><canvas id="chartStream"></canvas></div>
       <div class="chart-box"><div class="chart-title">ITL P90 vs 并发</div><canvas id="chartItl"></canvas></div>
@@ -180,8 +180,8 @@
         <thead>
           <tr>
             <th>并发</th><th>上下文</th><th>成功</th>
-            <th>TTFT P50</th><th>TTFT P90</th>
-            <th>ITL P50</th><th>ITL P90</th>
+            <th>TTFT 平均</th><th>TTFT P90</th>
+            <th>ITL 平均</th><th>ITL P90</th>
             <th>Prefill tok/s</th>
             <th>单流 tok/s</th><th>墙钟 tok/s</th><th>有效并发</th>
             <th>状态</th><th></th>
