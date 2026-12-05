@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>LLM 推理矩阵压测台 · 前端直测</title>
+<meta name="description" content="浏览器直测 OpenAI 兼容推理服务：并发 × 上下文矩阵，TTFT / ITL / 墙钟吞吐。"/>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M36 8 18 36h12l-2 20 18-28H34z' fill='%2322d3ee'/%3E%3C/svg%3E"/>
+<link rel="stylesheet" href="assets/app.css"/>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">⚡</div>
+    <div class="brand-text">
+      <h1>LLM 推理矩阵压测台</h1>
+      <p>并发 × 上下文 · TTFT / ITL / 墙钟吞吐 · 浏览器直测</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="pill" id="modePill">浏览器直连</span>
+    <button class="btn ghost" id="btnHistory">历史 <span class="badge" id="historyCount">0</span></button>
+    <button class="btn ghost" id="btnHelp">方法论</button>
+  </div>
+</header>
+
+<main>
+  <section class="card" id="configCard">
+    <div class="card-head">
+      <h2><span class="step">1</span>连接被测服务</h2>
+      <span class="hint">OpenAI 兼容 / vLLM / SGLang / llama.cpp / Ollama</span>
+    </div>
+    <div class="grid config-grid">
+      <label class="field span2">
+        <span>服务器地址</span>
+        <input id="host" value="http://127.0.0.1:8000" placeholder="http://127.0.0.1:8000 或完整 URL" spellcheck="false" autocomplete="off"/>
+        <small>只填 host:port 时与下面的路径拼接；填完整 URL 时直接使用</small>
+      </label>
+      <label class="field">
+        <span>接口路径</span>
+        <input id="path" value="/v1/chat/completions" list="pathOptions" spellcheck="false"/>
+        <datalist id="pathOptions">
+          <option value="/v1/chat/completions"></option>
+          <option value="/api/chat"></option>
+          <option value="/v1/completions"></option>
+        </datalist>
+        <small>Ollama 填 /api/chat</small>
+      </label>
+      <label class="field">
+        <span>API Key <em>可选，仅存内存</em></span>
+        <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false"/>
+      </label>
+      <label class="field span2">
+        <span>模型</span>
+        <div class="row">
+          <input id="model" list="modelOptions" placeholder="点右侧拉取，或手填模型名" spellcheck="false" autocomplete="off"/>
+          <button class="btn small" id="btnModels" type="button">拉取模型</button>
+          <datalist id="modelOptions"></datalist>
+        </div>
+      </label>
+      <label class="field">
+        <span>运行模式</span>
+        <select id="runMode">
+          <option value="direct">浏览器直连（零安装）</option>
+          <option value="runner">本地 Runner（高并发）</option>
+        </select>
+        <small>HTTP/1.1 下浏览器单域名约 6 连接</small>
+      </label>
+      <label class="field runner-only">
+        <span>Runner 地址</span>
+        <div class="row">
+          <input id="runnerUrl" value="http://127.0.0.1:18787" spellcheck="false"/>
+          <button class="btn small" id="btnRunnerCheck" type="button">检测</button>
+        </div>
+      </label>
+      <div class="field">
+        <span>连通性</span>
+        <div class="row">
+          <button class="btn" id="btnTest" type="button">测试连接</button>
+          <span class="inline-status" id="connStatus">未测试</span>
+        </div>
+      </div>
+    </div>
+    <div class="url-preview">实际请求：<code id="urlPreview">—</code></div>
+  </section>
+
+  <section class="card" id="matrixCard">
+    <div class="card-head">
+      <h2><span class="step">2</span>测试矩阵</h2>
+      <span class="hint">并发 × 上下文，逐格测量</span>
+    </div>
+    <div class="grid matrix-grid">
+      <label class="field">
+        <span>并发梯度</span>
+        <input id="concurrency" value="1,2,4,8" spellcheck="false"/>
+        <small>逗号分隔，如 1,2,4,8,16</small>
+      </label>
+      <label class="field">
+        <span>上下文 tokens</span>
+        <input id="contexts" value="0,1024,4096,16384" spellcheck="false"/>
+        <small>0 = 短指令；按 token 校准后生成</small>
+      </label>
+      <label class="field">
+        <span>输出 tokens</span>
+        <input id="maxTokens" type="number" value="256" min="1" max="32768"/>
+      </label>
+      <label class="field">
+        <span>每格重复</span>
+        <input id="repeats" type="number" value="1" min="1" max="10"/>
+      </label>
+      <label class="field">
+        <span>单请求超时 (s)</span>
+        <input id="timeout" type="number" value="600" min="5"/>
+      </label>
+      <label class="field">
+        <span>格间冷却 (ms)</span>
+        <input id="cooldown" type="number" value="500" min="0" max="60000"/>
+      </label>
+      <label class="check"><input type="checkbox" id="ignoreEos" checked/><span>ignore_eos 强制跑满输出</span></label>
+      <label class="check"><input type="checkbox" id="warmup" checked/><span>预热一次</span></label>
+      <label class="check"><input type="checkbox" id="calibrate" checked/><span>自动校准提示词 token</span></label>
+      <label class="check"><input type="checkbox" id="loopGuard" checked/><span>死循环熔断</span></label>
+    </div>
+    <div class="run-bar">
+      <button class="btn primary large" id="btnStart" type="button">▶ 开始矩阵压测</button>
+      <button class="btn danger large" id="btnStop" type="button" disabled>■ 停止</button>
+      <div class="progress"><div class="bar" id="progressBar"></div></div>
+      <span class="progress-text" id="progressText">等待开始</span>
+    </div>
+  </section>
+
+  <section class="stats" id="stats">
+    <div class="stat"><span class="stat-label">峰值总吞吐</span><strong id="statTput">—</strong><small>tok/s · 墙钟</small></div>
+    <div class="stat"><span class="stat-label">最低 TTFT P50</span><strong id="statTtft">—</strong><small>ms · 首 token</small></div>
+    <div class="stat"><span class="stat-label">最大有效并发</span><strong id="statConc">—</strong><small>Little's Law</small></div>
+    <div class="stat"><span class="stat-label">请求成功率</span><strong id="statOk">—</strong><small>成功 / 总数</small></div>
+  </section>
+
+  <section class="card" id="chartsCard">
+    <div class="card-head">
+      <h2><span class="step">3</span>曲线</h2>
+      <span class="hint">悬停查看具体数值</span>
+    </div>
+    <div class="charts-grid">
+      <div class="chart-box"><div class="chart-title">TTFT P50 vs 上下文</div><canvas id="chartTtft"></canvas></div>
+      <div class="chart-box"><div class="chart-title">墙钟总吞吐 vs 并发</div><canvas id="chartTput"></canvas></div>
+      <div class="chart-box"><div class="chart-title">单流 decode vs 并发</div><canvas id="chartStream"></canvas></div>
+      <div class="chart-box"><div class="chart-title">ITL P90 vs 并发</div><canvas id="chartItl"></canvas></div>
+    </div>
+  </section>
+
+  <section class="card" id="resultsCard">
+    <div class="card-head">
+      <h2><span class="step">4</span>明细</h2>
+      <div class="row">
+        <button class="btn small ghost" id="btnCsv" type="button">导出 CSV</button>
+        <button class="btn small ghost" id="btnJson" type="button">导出 JSON</button>
+        <button class="btn small ghost" id="btnMd" type="button">复制 Markdown</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table id="resultTable">
+        <thead>
+          <tr>
+            <th>并发</th><th>上下文</th><th>成功</th>
+            <th>TTFT P50</th><th>TTFT P90</th>
+            <th>ITL P50</th><th>ITL P90</th>
+            <th>单流 tok/s</th><th>墙钟 tok/s</th><th>有效并发</th>
+            <th>状态</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="resultBody"></tbody>
+      </table>
+      <div class="empty" id="emptyState">还没有数据。填好连接信息后点「开始矩阵压测」。</div>
+    </div>
+    <div class="footnote">单流 tok/s 取各请求 decode 阶段均值；墙钟 tok/s = Σ输出 token / 解码时间跨度并集；有效并发按 Little's Law 估算。ITL 为流式 chunk 到达间隔，服务端合并 flush 时会偏低。</div>
+  </section>
+
+  <section class="card log-card">
+    <div class="card-head">
+      <h2>运行日志</h2>
+      <button class="btn small ghost" id="btnClearLog" type="button">清空</button>
+    </div>
+    <pre id="log" aria-live="polite"></pre>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" hidden></div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="modalTitle">标题</h3>
+      <button class="icon-btn" id="modalClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<script src="assets/bench.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
