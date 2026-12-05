@@ -85,6 +85,8 @@ token 数优先取服务端 usage（流式需服务端支持 stream_options.incl
 
 > 国内访问 github.io 经常不稳定甚至被阻断。面向国内用户时，用自己的域名 + 国内对象存储/CDN（需备案）或香港/海外节点更稳；GitHub Pages 更适合内网、海外或临时分享。
 
+> Pages 是 HTTPS 页面。若浏览器因混合内容策略拦截对 `http://127.0.0.1:18787` 的调用，Runner 模式请直接打开 `http://127.0.0.1:18787/`（Runner 同时托管页面和 API），或给 Runner 套一层 HTTPS 隧道。
+
 ## 局域网 / ZeroTier 访问
 
 默认三个进程都只监听 127.0.0.1。要让同网段或 ZeroTier 的其他机器访问，改成监听 ZT 地址（或 0.0.0.0）：

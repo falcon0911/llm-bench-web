@@ -112,7 +112,9 @@
     const q = new URLSearchParams(location.search);
     if (q.has('runnerUrl')) return;
     const h = location.hostname;
-    if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1') return;
+    if (!h || h === 'localhost' || h === '::1') return;
+    const isPrivate = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(h) || /\.local$/i.test(h);
+    if (!isPrivate) return; // 公网页面保持 127.0.0.1，指向访问者自己的 runner
     const port = location.port === '18787' ? '' : ':18787';
     $('#runnerUrl').value = location.protocol + '//' + h + port;
   }
