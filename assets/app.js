@@ -21,6 +21,7 @@
   function init() {
     bind();
     loadHistory();
+    applyDefaults();
     applyQuery();
     maybeAutoRunner();
     syncMode();
@@ -106,6 +107,18 @@
     const pill = $('#modePill');
     if (state.mode === 'runner') { pill.textContent = '本地 Runner'; pill.classList.add('runner'); }
     else { pill.textContent = '浏览器直连'; pill.classList.remove('runner'); }
+  }
+
+  function applyDefaults() {
+    const d = Object.assign({}, window.BENCH_DEFAULTS || {}, window.BENCH_DEFAULTS_LOCAL || {});
+    const set = (id, key) => { if (d[key] !== undefined && d[key] !== null) $('#' + id).value = d[key]; };
+    set('host', 'host'); set('path', 'path'); set('model', 'model');
+    set('concurrency', 'concurrency'); set('contexts', 'contexts');
+    set('maxTokens', 'maxTokens'); set('repeats', 'repeats');
+    set('timeout', 'timeout'); set('cooldown', 'cooldown');
+    set('runnerUrl', 'runnerUrl'); set('apiKey', 'apiKey');
+    if (d.mode) $('#runMode').value = d.mode;
+    updateUrlPreview();
   }
 
   function maybeAutoRunner() {

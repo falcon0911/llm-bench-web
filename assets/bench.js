@@ -141,7 +141,13 @@
   }
 
   function parseNumList(str, min, max) {
-    const vals = String(str || '').split(/[,，\s]+/).map(s => parseInt(s, 10)).filter(n => Number.isFinite(n));
+    const vals = String(str || '').split(/[,，\s]+/).map(token => {
+      const m = String(token).trim().match(/^(\d+(?:\.\d+)?)([kKmM])?$/);
+      if (!m) return NaN;
+      let n = parseFloat(m[1]);
+      if (m[2]) n *= m[2].toLowerCase() === 'k' ? 1024 : 1048576;
+      return Math.round(n);
+    }).filter(n => Number.isFinite(n));
     const out = [...new Set(vals)].filter(n => n >= min && n <= max).sort((a, b) => a - b);
     if (!out.length) throw new Error('列表为空或数值越界');
     return out;

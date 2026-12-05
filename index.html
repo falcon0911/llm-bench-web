@@ -53,7 +53,7 @@
       <label class="field span2">
         <span>模型</span>
         <div class="row">
-          <input id="model" list="modelOptions" placeholder="点右侧拉取，或手填模型名" spellcheck="false" autocomplete="off"/>
+          <input id="model" list="modelOptions" value="DeepSeek-V4.1-Flash" placeholder="点右侧拉取，或手填模型名" spellcheck="false" autocomplete="off"/>
           <button class="btn small" id="btnModels" type="button">拉取模型</button>
           <datalist id="modelOptions"></datalist>
         </div>
@@ -62,7 +62,7 @@
         <span>运行模式</span>
         <select id="runMode">
           <option value="direct">浏览器直连（零安装）</option>
-          <option value="runner">本地 Runner（高并发）</option>
+          <option value="runner" selected>本地 Runner（高并发）</option>
         </select>
         <small>HTTP/1.1 下浏览器单域名约 6 连接</small>
       </label>
@@ -92,17 +92,17 @@
     <div class="grid matrix-grid">
       <label class="field">
         <span>并发梯度</span>
-        <input id="concurrency" value="1,2,4,8" spellcheck="false"/>
+        <input id="concurrency" value="1,2,4,8,16,32" spellcheck="false"/>
         <small>逗号分隔，如 1,2,4,8,16</small>
       </label>
       <label class="field">
         <span>上下文 tokens</span>
-        <input id="contexts" value="0,1024,4096,16384" spellcheck="false"/>
-        <small>0 = 短指令；按 token 校准后生成</small>
+        <input id="contexts" value="0,16k,32k,64k,128k" spellcheck="false"/>
+        <small>支持 16k / 128k 写法</small>
       </label>
       <label class="field">
         <span>输出 tokens</span>
-        <input id="maxTokens" type="number" value="256" min="1" max="32768"/>
+        <input id="maxTokens" type="number" value="1024" min="1" max="32768"/>
       </label>
       <label class="field">
         <span>每格重复</span>
@@ -110,11 +110,11 @@
       </label>
       <label class="field">
         <span>单请求超时 (s)</span>
-        <input id="timeout" type="number" value="600" min="5"/>
+        <input id="timeout" type="number" value="1200" min="5"/>
       </label>
       <label class="field">
         <span>格间冷却 (ms)</span>
-        <input id="cooldown" type="number" value="500" min="0" max="60000"/>
+        <input id="cooldown" type="number" value="1000" min="0" max="60000"/>
       </label>
       <label class="check"><input type="checkbox" id="ignoreEos" checked/><span>ignore_eos 强制跑满输出</span></label>
       <label class="check"><input type="checkbox" id="warmup" checked/><span>预热一次</span></label>
@@ -197,6 +197,8 @@
   </div>
 </div>
 
+<script src="assets/defaults.js"></script>
+<script src="assets/defaults.local.js" onerror="this.remove()"></script>
 <script src="assets/bench.js"></script>
 <script src="assets/app.js"></script>
 </body>

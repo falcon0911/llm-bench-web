@@ -57,6 +57,22 @@ python3 mock_server.py --port 18080
 # 想让有效并发露馅：MOCK_MAX_PARALLEL=4 python3 mock_server.py --port 18080
 ```
 
+## 把某个基准设为默认
+
+内置默认在 assets/defaults.js，页面加载时自动填入（URL 参数仍然优先）。当前默认对应：
+
+```
+llm_decode_bench.py --port 8000 --api-key *** \
+  --model DeepSeek-V4.1-Flash \
+  --concurrency 1,2,4,8,16,32 --contexts 0,16k,32k,64k,128k \
+  --duration 30 --max-tokens 1024
+```
+
+本机地址和 API Key 放 assets/defaults.local.js（已 gitignore，格式见 assets/defaults.local.example.js），不要把 Key 提交到公开仓库。
+
+**能对齐**：并发、上下文（支持 16k/128k 写法）、输出 tokens、模型、Runner 模式。
+**不能直接对齐**：--duration 30。原脚本是固定 30s 稳态窗口 + 动态 warmup + 服务端 /metrics 计数；本页按“每格按请求数跑、每次最多 1024 tokens”计时，属于客户端口径。要严格复现 30s 窗口，需要给 Runner 加 sustained 模式，或直接用原脚本跑、只把 JSON 拿来展示。
+
 ## 指标口径
 
 设并发组内第 i 个请求：发出时刻 t_start,i、首个有效 token 时刻 t_first,i、结束时刻 t_end,i。
