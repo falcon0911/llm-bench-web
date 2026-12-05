@@ -16,10 +16,13 @@
 - **指标**：TTFT（P50/P90/P99）、ITL（P50/P90/P99、CV）、单流 decode、墙钟 decode、E2E 吞吐、有效并发 (X/Y)*
 - **提示词 token 校准**：用服务端返回的 usage.prompt_tokens 反推字符/token 比例；每条提示词带唯一 nonce，避免前缀缓存命中
 - **死循环熔断**：末尾周期性重复检测，命中即中止并标记失败
-- **结果**：4 张曲线、明细表、逐请求详情、CSV/JSON 导出、Markdown 复制、localStorage 历史（最多 8 条）
+- **矩阵总览**：行 = 上下文，列 = Prefill(C1) + C1…Cn；每格显示墙钟吞吐、单流、Prefill、TTFT，点格看详情
+- **结果**：5 张曲线、明细表、逐请求详情、CSV/JSON 导出、Markdown 复制、localStorage 历史（最多 8 条）
 - **兼容**：OpenAI 兼容接口（vLLM / SGLang / llama.cpp server / LM Studio 等）与 Ollama /api/chat
 
 ## 界面
+
+![矩阵总览](screenshots/matrix.png)
 
 ![矩阵曲线](screenshots/charts.png)
 
@@ -68,7 +71,7 @@ llm_decode_bench.py --port 8000 --api-key *** \
   --duration 30 --max-tokens 1024
 ```
 
-本机地址和 API Key 放 assets/defaults.local.js（已 gitignore，格式见 assets/defaults.local.example.js），不要把 Key 提交到公开仓库。
+本机地址和 API Key 在页面里填（Key 只存内存）。想固定 host，可把 `?host=http://10.0.0.105:8000&model=DeepSeek-V4.1-Flash` 加到书签；不要把 Key 写进 URL 或仓库。
 
 **能对齐**：并发、上下文（支持 16k/128k 写法）、输出 tokens、模型、Runner 模式。
 **不能直接对齐**：--duration 30。原脚本是固定 30s 稳态窗口 + 动态 warmup + 服务端 /metrics 计数；本页按“每格按请求数跑、每次最多 1024 tokens”计时，属于客户端口径。要严格复现 30s 窗口，需要给 Runner 加 sustained 模式，或直接用原脚本跑、只把 JSON 拿来展示。

@@ -131,14 +131,30 @@
 
   <section class="stats" id="stats">
     <div class="stat"><span class="stat-label">峰值总吞吐</span><strong id="statTput">—</strong><small>tok/s · 墙钟</small></div>
+    <div class="stat"><span class="stat-label">峰值 Prefill</span><strong id="statPrefill">—</strong><small>tok/s · prompt/TTFT</small></div>
     <div class="stat"><span class="stat-label">最低 TTFT P50</span><strong id="statTtft">—</strong><small>ms · 首 token</small></div>
     <div class="stat"><span class="stat-label">最大有效并发</span><strong id="statConc">—</strong><small>Little's Law</small></div>
     <div class="stat"><span class="stat-label">请求成功率</span><strong id="statOk">—</strong><small>成功 / 总数</small></div>
   </section>
 
+  <section class="card" id="overviewCard">
+    <div class="card-head">
+      <h2><span class="step">3</span>矩阵总览</h2>
+      <span class="hint">行 = 上下文，列 = 并发；大数字为墙钟输出 tok/s</span>
+    </div>
+    <div class="table-wrap matrix-wrap">
+      <table id="matrixTable" class="matrix-table">
+        <thead id="matrixHead"></thead>
+        <tbody id="matrixBody"></tbody>
+      </table>
+      <div class="empty" id="matrixEmpty">还没有数据。完成一格后这里会自动出现矩阵。</div>
+    </div>
+    <div class="footnote">Prefill 列取最小并发（通常是 C1）的冷启动值；C1…Cn 大数字为系统墙钟吞吐，小字为单流 / Prefill / TTFT。点单元格查看逐请求详情。</div>
+  </section>
+
   <section class="card" id="chartsCard">
     <div class="card-head">
-      <h2><span class="step">3</span>曲线</h2>
+      <h2><span class="step">4</span>曲线</h2>
       <span class="hint">悬停查看具体数值</span>
     </div>
     <div class="charts-grid">
@@ -146,12 +162,13 @@
       <div class="chart-box"><div class="chart-title">墙钟总吞吐 vs 并发</div><canvas id="chartTput"></canvas></div>
       <div class="chart-box"><div class="chart-title">单流 decode vs 并发</div><canvas id="chartStream"></canvas></div>
       <div class="chart-box"><div class="chart-title">ITL P90 vs 并发</div><canvas id="chartItl"></canvas></div>
+      <div class="chart-box wide"><div class="chart-title">Prefill 吞吐 vs 上下文（按并发）</div><canvas id="chartPrefill"></canvas></div>
     </div>
   </section>
 
   <section class="card" id="resultsCard">
     <div class="card-head">
-      <h2><span class="step">4</span>明细</h2>
+      <h2><span class="step">5</span>明细</h2>
       <div class="row">
         <button class="btn small ghost" id="btnCsv" type="button">导出 CSV</button>
         <button class="btn small ghost" id="btnJson" type="button">导出 JSON</button>
@@ -165,6 +182,7 @@
             <th>并发</th><th>上下文</th><th>成功</th>
             <th>TTFT P50</th><th>TTFT P90</th>
             <th>ITL P50</th><th>ITL P90</th>
+            <th>Prefill tok/s</th>
             <th>单流 tok/s</th><th>墙钟 tok/s</th><th>有效并发</th>
             <th>状态</th><th></th>
           </tr>
@@ -198,7 +216,6 @@
 </div>
 
 <script src="assets/defaults.js"></script>
-<script src="assets/defaults.local.js" onerror="this.remove()"></script>
 <script src="assets/bench.js"></script>
 <script src="assets/app.js"></script>
 </body>

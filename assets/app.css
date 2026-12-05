@@ -106,7 +106,7 @@ input[type=number]{max-width:100%}
 .progress .bar{height:100%;width:0;background:linear-gradient(90deg,#3b82f6,#22d3ee);border-radius:999px;transition:width .25s ease}
 .progress-text{font-size:12px;color:var(--muted);min-width:96px;text-align:right;font-variant-numeric:tabular-nums}
 
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
 .stat{
   background:linear-gradient(180deg,rgba(18,29,48,.9),rgba(11,18,31,.9));
   border:1px solid var(--line);border-radius:12px;padding:15px 16px;display:flex;flex-direction:column;gap:5px;
@@ -116,12 +116,13 @@ input[type=number]{max-width:100%}
 .stat small{font-size:11px;color:var(--dim)}
 
 .charts-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.chart-box.wide{grid-column:1/-1}
 .chart-box{background:rgba(8,14,25,.55);border:1px solid var(--line-soft);border-radius:11px;padding:12px 12px 6px;position:relative}
 .chart-title{font-size:12px;color:#a9b8cf;margin:0 2px 8px}
 canvas{width:100%;height:238px;display:block}
 
 .table-wrap{border:1px solid var(--line-soft);border-radius:11px;overflow:auto;max-height:540px;position:relative}
-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:980px}
+table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:1080px}
 thead th{
   position:sticky;top:0;z-index:2;background:#101a2c;color:#8fa1bb;font-weight:500;
   text-align:right;padding:11px 12px;border-bottom:1px solid var(--line);white-space:nowrap;
@@ -133,6 +134,27 @@ tbody tr:hover{background:rgba(79,140,255,.06)}
 tbody tr:last-child td{border-bottom:none}
 .empty{padding:34px 16px;text-align:center;color:var(--dim);font-size:13px}
 .footnote{margin-top:10px;font-size:11px;color:var(--dim);line-height:1.6}
+
+.matrix-wrap{max-height:none}
+.matrix-table{min-width:720px}
+.matrix-table th{text-align:center}
+.matrix-table th:first-child,.matrix-table td:first-child{text-align:left;position:sticky;left:0;z-index:1;background:#101a2c}
+.matrix-table td{text-align:center;padding:10px 12px}
+.matrix-table tbody tr:hover{background:transparent}
+.matrix-cell{cursor:pointer;min-width:104px;transition:background .15s, box-shadow .15s}
+.matrix-cell:hover{box-shadow:inset 0 0 0 1px #3f6fd8;background:rgba(79,140,255,.16)!important}
+.matrix-cell strong{display:block;font-size:16px;color:#eaf3ff;font-variant-numeric:tabular-nums;line-height:1.2}
+.matrix-cell small{display:block;font-size:10.5px;color:#7f92ad;margin-top:4px;white-space:nowrap}
+.matrix-cell.empty{color:#4f5f78;cursor:default;background:none!important;box-shadow:none!important}
+.matrix-cell .dot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:5px;vertical-align:1px;background:#5f718c}
+.matrix-cell .dot.ok{background:var(--green)}
+.matrix-cell .dot.partial{background:var(--amber)}
+.matrix-cell .dot.error{background:var(--red)}
+.matrix-cell .dot.loop{background:var(--purple)}
+.matrix-cell .dot.cancelled{background:#94a3b8}
+.prefill-cell strong{color:#8adfff}
+.ctx-cell{font-weight:600;color:#dbe6f6}
+.ctx-cell small{display:block;color:#6f819b;font-weight:400;font-size:10.5px;margin-top:3px}
 
 .tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid}
 .tag.ok{color:#8af0c4;background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.28)}
@@ -192,7 +214,7 @@ body[data-mode=runner] .pill{color:#c7b9ff;background:rgba(167,139,250,.1);borde
   .config-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .matrix-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .span2{grid-column:span 2}
-  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stats{grid-template-columns:repeat(3,minmax(0,1fr))}
   .charts-grid{grid-template-columns:1fr}
 }
 @media (max-width:640px){
