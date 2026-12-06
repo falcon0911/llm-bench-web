@@ -236,6 +236,7 @@
     document.title = '⏳ 压测中 · LLM 推理矩阵压测台';
     log('开始：' + cfg.model + ' @ ' + cfg.url, 'info');
     log('矩阵 ' + cfg.concurrency.join('/') + ' 并发 × ' + cfg.contexts.map(fmtCtx).join('/') + ' 上下文 · 输出 ' + cfg.outputTokens + ' tok · 每格 ' + cfg.repeats + ' 次', 'info');
+    log('Aggregate decode 使用公共窗口：等本格所有请求出首 token 后再采样（对齐 benchmark_ds41_decode.py）', 'info');
 
     try {
       if (cfg.mode === 'runner') await runWithRunner(cfg);
@@ -255,9 +256,9 @@
   async function runDirect(cfg) {
     state.networkLatencyMs = await measureNetworkLatency(cfg);
     if (state.networkLatencyMs > 0) {
-      log('网络延迟（/models 探针）：' + state.networkLatencyMs.toFixed(2) + ' ms，prefill 时间将扣除', 'info');
+      log('网络延迟（/models 探针）：' + state.networkLatencyMs.toFixed(2) + ' ms（仅记录，不扣 prefill）', 'info');
     } else {
-      log('网络延迟探针为 0（/models 不可达或无 CORS），prefill 不扣除', 'warn');
+      log('网络延迟探针为 0（/models 不可达或无 CORS）', 'warn');
     }
     if (cfg.calibrate) await calibrate(cfg);
     if (cfg.warmup) await warmup(cfg);
@@ -349,7 +350,7 @@
       log('⚠ ' + cell.label + ' · 检测到输出死循环，已熔断', 'warn');
     } else {
       log('✓ ' + cell.label + ' · TTFT 平均 ' + fmtMs(m.ttftAvg) + ' · ITL 平均 ' + fmtMs(m.itlAvg) +
-          ' · Prefill ' + fmtCompact(m.prefillTps) + ' tok/s · 单流 ' + fmtNum(m.streamTps) + ' tok/s · 总吞吐 ' + fmtNum(m.wallTps) + ' tok/s · ' + eff, 'ok');
+          ' · Prefill ' + fmtCompact(m.prefillTps) + ' tok/s · 单流 ' + fmtNum(m.streamTps) + ' tok/s · Aggregate decode ' + fmtNum(m.wallTps) + ' tok/s · ' + eff, 'ok');
     }
   }
 
@@ -429,7 +430,7 @@
     const valid = cells.filter(c => c.metrics && c.metrics.ok > 0);
     if (valid.length) {
       const peak = Math.max.apply(null, valid.map(c => c.metrics.wallTps || 0));
-      log((failed ? '已终止' : '全部完成') + '：' + cells.length + ' 格 · 峰值总吞吐 ' + fmtNum(peak) + ' tok/s', failed ? 'warn' : 'ok');
+      log((failed ? '已终止' : '全部完成') + '：' + cells.length + ' 格 · 峰值 Aggregate decode ' + fmtNum(peak) + ' tok/s', failed ? 'warn' : 'ok');
       if (!state.aborted) saveHistory();
     } else if (!state.aborted) {
       log('没有成功的测试格，未保存历史。检查连接、模型名或 CORS。', 'err');
@@ -626,7 +627,7 @@
               '<small>P ' + fmtCompact(m.prefillTps) + ' · 单流 ' + fmtNum(m.streamTps) + '</small>';
           }
           td.title = 'C' + conc + ' × ' + fmtCtx(ctx) + '\n' +
-            '墙钟 ' + fmtNum(m.wallTps) + ' tok/s · 单流 ' + fmtNum(m.streamTps) + ' tok/s\n' +
+            'Aggregate decode ' + fmtNum(m.wallTps) + ' tok/s · 单流 ' + fmtNum(m.streamTps) + ' tok/s\n' +
             'TTFT ' + fmtMs(m.ttftAvg) + ' · ITL ' + fmtMs(m.itlAvg) + ' · Prefill ' + fmtCompact(m.prefillTps) + ' tok/s\n' +
             '点击查看逐请求详情';
           td.addEventListener('click', () => showDetail(cell));
@@ -839,7 +840,7 @@
       '<tr><td>TTFT</td><td>' + fmtMs(m.ttftP50) + '</td><td>' + fmtMs(m.ttftP90) + '</td><td>' + fmtMs(m.ttftP99) + '</td><td>' + fmtMs(m.ttftAvg) + '</td></tr>' +
       '<tr><td>ITL</td><td>' + fmtMs(m.itlP50) + '</td><td>' + fmtMs(m.itlP90) + '</td><td>' + fmtMs(m.itlP99) + '</td><td>' + fmtMs(m.itlAvg) + '</td></tr>' +
       '</tbody></table>';
-    html += '<div class="formula">Prefill ' + fmtCompact(m.prefillTps) + ' tok/s (' + fmtMs(m.prefillTimeMs) + ', 网络 −' + fmtMs(m.networkLatencyMs) + ') · 单流 decode ' + fmtNum(m.streamTps) + ' tok/s · 墙钟 ' + fmtNum(m.wallTps) + ' tok/s · E2E ' + fmtNum(m.e2eTps) +
+    html += '<div class="formula">Prefill ' + fmtCompact(m.prefillTps) + ' tok/s (' + fmtMs(m.prefillTimeMs) + ') · 单流 decode ' + fmtNum(m.streamTps) + ' tok/s · Aggregate decode ' + fmtNum(m.wallTps) + ' tok/s · E2E ' + fmtNum(m.e2eTps) +
       ' tok/s · 有效并发 ' + fmtEff(cell) + (m.itlCv != null ? ' · ITL CV ' + fmtNum(m.itlCv) + '%' : '') + '</div>';
     html += '<h4>逐请求</h4><table><thead><tr><th>#</th><th>状态</th><th>TTFT</th><th>输出</th><th>时长</th><th>单流 tok/s</th><th>错误</th></tr></thead><tbody>';
     (cell.requests || []).forEach((r, i) => {
@@ -859,8 +860,8 @@
       <h4>这个页面测什么</h4>
       <p>从浏览器（或本地 Runner）直接向 OpenAI 兼容接口发压测请求，测的是<strong>客户端视角的端到端推理性能</strong>：网络、网关、排队、引擎全部算在内。</p>
       <h4>指标定义</h4>
-      <div class="formula">TTFT = 第一个有效 token 到达时刻 − 请求发出时刻（表格显示平均值）<br>ITL  = 相邻两个流式 chunk 的到达间隔（chunk 可能含多个 token，表格显示平均值）<br>网络延迟 = GET /v1/models 3 次、去掉极值后取均值<br>Prefill tok/s = Σ prompt_tokens / (max(首 token 时刻) − min(开始时刻) − 网络延迟)<br>单流 tok/s = completion_tokens / (最后 token 时刻 − 首 token 时刻)<br>墙钟 tok/s = Σ completion_tokens / (max(结束) − min(首 token))<br>有效并发 = Σ(请求时长) / (max(结束) − min(开始))</div>
-      <p>墙钟吞吐刻意不做「各请求 tok/s 相加」——并发请求起止交错，相加会虚高 30%～80%。</p>
+      <div class="formula">TTFT = 第一个有效 token 到达时刻 − 请求发出时刻（表格显示平均值）<br>ITL  = 相邻两个流式 chunk 的到达间隔（chunk 可能含多个 token，表格显示平均值）<br>Prefill tok/s = Σ prompt_tokens / max(max(首 token) − min(开始), 1ms)<br>单流 tok/s = (completion_tokens − 1) / max(最后 token − 首 token, 1ms)<br>Aggregate decode = 公共窗口内 token / (min(结束) − max(首 token))<br>E2E tok/s = Σ completion_tokens / (max(结束) − min(开始))<br>有效并发 = Σ(请求时长) / (max(结束) − min(开始))</div>
+      <p>Aggregate decode 等所有请求都出首 token 后才开始采样（公共窗口），不会把别人的 prefill 时间算成解码时间，也不做「各请求 tok/s 相加」。</p>
       <h4>提示词如何生成</h4>
       <p>按目标 token 数用固定英文语料填充，并在开头加唯一 nonce，避免前缀缓存命中。若勾选校准，会先发一个探针请求，用服务端返回的 <code>usage.prompt_tokens</code> 反推「字符/token」比例；否则按 4 字符/token 估算。</p>
       <h4>已知边界</h4>
@@ -963,7 +964,7 @@
     const rows = [[
       'concurrency', 'context_tokens', 'repeat', 'ok', 'total', 'ttft_avg_ms', 'ttft_p50_ms', 'ttft_p90_ms',
       'itl_avg_ms', 'itl_p50_ms', 'itl_p90_ms', 'prefill_ms', 'prefill_tps', 'decode_ms',
-      'stream_tps', 'wall_tps', 'e2e_tps', 'effective_concurrency', 'network_latency_ms',
+      'stream_tps', 'aggregate_decode_tps', 'e2e_tps', 'effective_concurrency', 'network_latency_ms',
       'prompt_tokens', 'output_tokens', 'status'
     ]];
     for (const c of state.cells) {
@@ -994,7 +995,7 @@
   async function copyMarkdown() {
     if (!state.cells.length) return toast('还没有数据');
     const sorted = state.cells.slice().sort((a, b) => a.contextTokens - b.contextTokens || a.concurrency - b.concurrency);
-    let md = '| 并发 | 上下文 | TTFT 平均 | ITL 平均 | Prefill tok/s | 单流 tok/s | 墙钟 tok/s | 有效并发 |\n|---|---|---|---|---|---|---|---|\n';
+    let md = '| 并发 | 上下文 | TTFT 平均 | ITL 平均 | Prefill tok/s | 单流 tok/s | Aggregate decode | 有效并发 |\n|---|---|---|---|---|---|---|---|\n';
     for (const c of sorted) {
       const m = c.metrics || {};
       md += '| ' + c.concurrency + ' | ' + fmtCtx(c.contextTokens) + ' | ' + fmtMs(m.ttftAvg) + ' | ' + fmtMs(m.itlAvg) +

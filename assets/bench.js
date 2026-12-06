@@ -174,6 +174,7 @@
     };
     if (cfg.stream) body.stream_options = { include_usage: true };
     if (cfg.ignoreEos) body.ignore_eos = true;
+    if (cfg.returnTokenIds !== false) body.return_token_ids = true;
     return body;
   }
 
@@ -200,6 +201,7 @@
       if (resp.status === 400 || resp.status === 422) {
         if (/stream_options/i.test(text) && body.stream_options) { delete body.stream_options; changed = true; }
         else if (/ignore_eos/i.test(text) && body.ignore_eos) { delete body.ignore_eos; changed = true; }
+        else if (/return_token_ids/i.test(text) && body.return_token_ids) { delete body.return_token_ids; changed = true; }
       }
       if (!changed) {
         const err = new Error('HTTP ' + resp.status + ' ' + text.slice(0, 300));
@@ -233,7 +235,16 @@
     else { result.outputTokens = estimateTokens((result.content || '') + (result.reasoning || '')); result.outputTokenSource = 'estimate'; }
     result.decodeMs = result.firstMs ? Math.max(result.endMs - result.firstMs, 1) : 0;
     if (!result.firstMs) { result.firstMs = result.endMs; result.ttftMs = result.endMs - result.startMs; }
-    result.streamTps = result.decodeMs > 0 ? (result.outputTokens || 0) / (result.decodeMs / 1000) : 0;
+    const eventSum = result.events.reduce((s, e) => s + e.n, 0);
+    if (result.outputTokens > 0 && eventSum > 0 && Math.abs(eventSum - result.outputTokens) > 0.01) {
+      const scale = result.outputTokens / eventSum;
+      for (const e of result.events) e.n *= scale;
+    }
+    if (!result.events.length && result.outputTokens > 0) {
+      result.events.push({ t: result.firstMs || result.endMs, n: result.outputTokens });
+    }
+    result.streamTps = result.decodeMs > 0
+      ? Math.max(result.outputTokens - 1, 0) / (result.decodeMs / 1000) : 0;
     return result;
   }
 
@@ -241,7 +252,7 @@
     const result = {
       ok: false, loop: false, error: '', content: '', reasoning: '',
       startMs: performance.now(), firstMs: 0, endMs: 0, ttftMs: 0, decodeMs: 0,
-      promptTokens: 0, outputTokens: 0, itls: [], usage: null,
+      promptTokens: 0, outputTokens: 0, itls: [], events: [], usage: null,
       tokenSource: 'estimate', httpStatus: 0
     };
     const ctrl = new AbortController();
@@ -281,12 +292,15 @@
             const delta = (choice && (choice.delta || choice.message)) || data.message || {};
             const content = delta.content || '';
             const reasoning = delta.reasoning_content || delta.reasoning || '';
-            if (content || reasoning) {
+            const tokenIds = (choice && choice.token_ids) || delta.token_ids || [];
+            if (content || reasoning || (Array.isArray(tokenIds) && tokenIds.length)) {
               const now = performance.now();
               if (!result.firstMs) { result.firstMs = now; result.ttftMs = now - result.startMs; }
               else if (lastArrival) result.itls.push(now - lastArrival);
               lastArrival = now;
               chunks++;
+              const n = (Array.isArray(tokenIds) && tokenIds.length) ? tokenIds.length : 1;
+              result.events.push({ t: now, n: n });
               if (content) result.content += content;
               if (reasoning) result.reasoning += reasoning;
               if (cfg.loopGuard && result.content.length + result.reasoning.length - checkedLen > 512) {
@@ -332,6 +346,20 @@
     return finalize(result, promptText, cfg);
   }
 
+  function countWindowTokens(r, start, end) {
+    if (r.events && r.events.length) {
+      let n = 0;
+      for (const e of r.events) {
+        if (e.t > start && e.t <= end) n += e.n;
+      }
+      return n;
+    }
+    const dur = r.endMs - r.firstMs;
+    if (!(dur > 0)) return 0;
+    const overlap = Math.max(0, Math.min(r.endMs, end) - Math.max(r.firstMs, start));
+    return (r.outputTokens || 0) * overlap / dur;
+  }
+
   function aggregateCell(requests, concurrency, contextTokens, networkLatencyMs) {
     const valid = requests.filter(r => r.ok && !r.loop);
     const starts = valid.map(r => r.startMs);
@@ -352,16 +380,28 @@
       .filter(v => Number.isFinite(v));
     const itlAvgForTable = itlMeans.length ? mean(itlMeans) : mean(itls);
 
-    // 对齐 llm_test_backend.py：客户端 prefill = 首 token 跨度 - 网络延迟；
+    // Prefill 用端到端首 token 跨度；Aggregate decode 用「等所有 prefill 完成后」的公共窗口。
     // 若所有请求都有服务端 prefill/decode timing（Ollama/llama.cpp），改用服务端时间。
     const serverPrefills = valid.map(r => r.serverPrefillMs).filter(v => Number.isFinite(v) && v > 0);
     const serverDecodes = valid.map(r => r.serverDecodeMs).filter(v => Number.isFinite(v) && v > 0);
     const useServerPrefill = valid.length > 0 && serverPrefills.length === valid.length;
     const useServerDecode = valid.length > 0 && serverDecodes.length === valid.length;
-    const clientPrefillMs = Math.max(firstSpan - netMs, 1);
-    const prefillMs = useServerPrefill ? Math.max.apply(null, serverPrefills) : clientPrefillMs;
-    const decodeMs = useServerDecode ? Math.max.apply(null, serverDecodes) : Math.max(decodeSpan, 1);
-    const totalSpanMs = Math.max(span - netMs, 1);
+    const prefillMs = useServerPrefill ? Math.max.apply(null, serverPrefills) : Math.max(firstSpan, 1);
+
+    // 与 benchmark_ds41_decode.py 的 summarize 一致：
+    // decode 窗口从「最慢的首 token」开始，到「最早的结束」为止，先让所有 prefill 完成再采样。
+    const commonStart = firsts.length ? Math.max.apply(null, firsts) : 0;
+    const commonEnd = ends.length ? Math.min.apply(null, ends) : 0;
+    const commonSpan = Math.max(commonEnd - commonStart, 0);
+    let commonTokens = 0;
+    if (commonSpan > 0) {
+      for (const r of valid) commonTokens += countWindowTokens(r, commonStart, commonEnd);
+    }
+    const useCommon = commonSpan > 0 && commonTokens > 0;
+    const clientDecodeMs = useCommon ? commonSpan : Math.max(decodeSpan, 1);
+    const decodeMs = useServerDecode ? Math.max.apply(null, serverDecodes) : clientDecodeMs;
+    const decodeTokens = useCommon ? commonTokens : outTokens;
+    const totalSpanMs = Math.max(span, 1);
 
     const metrics = {
       count: requests.length, ok: valid.length,
@@ -370,14 +410,18 @@
       itlAvg: itlAvgForTable, itlPooledAvg: mean(itls), itlP50: percentile(itls, 50), itlP90: percentile(itls, 90), itlP99: percentile(itls, 99),
       itlCv: (function () { const m = mean(itls); if (!m) return null; const sd = Math.sqrt(itls.reduce((s, v) => s + (v - m) * (v - m), 0) / itls.length); return sd / m * 100; })(),
       streamTps: mean(streamTpsValues),
-      wallTps: decodeMs > 0 ? outTokens / (decodeMs / 1000) : 0,
+      wallTps: decodeMs > 0 ? decodeTokens / (decodeMs / 1000) : 0,
+      decodeTokens: decodeTokens,
       e2eTps: totalSpanMs > 0 ? outTokens / (totalSpanMs / 1000) : 0,
       prefillTps: prefillMs > 0 ? promptTokens / (prefillMs / 1000) : 0,
       prefillTimeMs: prefillMs,
       decodeTimeMs: decodeMs,
+      commonDecodeStartMs: commonStart,
+      commonDecodeEndMs: commonEnd,
+      commonDecodeSpanMs: commonSpan,
       networkLatencyMs: netMs,
-      prefillSource: useServerPrefill ? 'server' : (netMs > 0 ? 'client_latency_adjusted' : 'client'),
-      decodeSource: useServerDecode ? 'server' : 'client',
+      prefillSource: useServerPrefill ? 'server' : 'client',
+      decodeSource: useServerDecode ? 'server' : 'client_common_window',
       effectiveConcurrency: span > 0 ? durations.reduce((a, b) => a + b, 0) / span : 0,
       spanMs: span, decodeSpanMs: decodeSpan, prefillSpanMs: firstSpan,
       successRate: requests.length ? valid.length / requests.length : 0

@@ -145,6 +145,17 @@ def build_url(host: str, path: str) -> str:
     return h
 
 
+def count_window_tokens(row, start, end):
+    events = row.get("events") or []
+    if events:
+        return sum(float(n) for t, n in events if start < t <= end)
+    dur = float(row.get("endMs") or 0) - float(row.get("firstMs") or 0)
+    if dur <= 0:
+        return 0.0
+    overlap = max(0.0, min(float(row["endMs"]), end) - max(float(row["firstMs"]), start))
+    return float(row.get("outputTokens") or 0) * overlap / dur
+
+
 class Aggregation:
     @staticmethod
     def cell(requests, concurrency, context_tokens, network_latency_ms=0.0):
@@ -179,10 +190,21 @@ class Aggregation:
                           if r.get("serverDecodeMs") and r["serverDecodeMs"] > 0]
         use_server_prefill = bool(valid) and len(server_prefills) == len(valid)
         use_server_decode = bool(valid) and len(server_decodes) == len(valid)
-        client_prefill_ms = max(first_span - net_ms, 1.0)
-        prefill_ms = max(server_prefills) if use_server_prefill else client_prefill_ms
-        decode_ms = max(server_decodes) if use_server_decode else max(decode_span, 1.0)
-        total_span_ms = max(span - net_ms, 1.0)
+        prefill_ms = max(server_prefills) if use_server_prefill else max(first_span, 1.0)
+
+        # 与 benchmark_ds41_decode.py 的 summarize 一致：等所有 prefill 完成后，
+        # 从 max(首 token) 到 min(结束) 的公共窗口开始采样。
+        common_start = max(firsts) if firsts else 0.0
+        common_end = min(ends) if ends else 0.0
+        common_span = max(common_end - common_start, 0.0)
+        common_tokens = 0.0
+        if common_span > 0:
+            common_tokens = sum(count_window_tokens(r, common_start, common_end) for r in valid)
+        use_common = common_span > 0 and common_tokens > 0
+        decode_ms = (max(server_decodes) if use_server_decode
+                     else (common_span if use_common else max(decode_span, 1.0)))
+        decode_tokens = common_tokens if use_common else out_tokens
+        total_span_ms = max(span, 1.0)
         metrics = {
             "count": len(requests),
             "ok": len(valid),
@@ -199,14 +221,18 @@ class Aggregation:
             "itlP99": percentile(itls, 99),
             "itlCv": itl_cv,
             "streamTps": mean(stream_tps_values),
-            "wallTps": (out_tokens / (decode_ms / 1000.0)) if decode_ms > 0 else 0.0,
+            "wallTps": (decode_tokens / (decode_ms / 1000.0)) if decode_ms > 0 else 0.0,
+            "decodeTokens": decode_tokens,
             "e2eTps": (out_tokens / (total_span_ms / 1000.0)) if total_span_ms > 0 else 0.0,
             "prefillTps": (prompt_tokens / (prefill_ms / 1000.0)) if prefill_ms > 0 else 0.0,
             "prefillTimeMs": prefill_ms,
             "decodeTimeMs": decode_ms,
+            "commonDecodeStartMs": common_start,
+            "commonDecodeEndMs": common_end,
+            "commonDecodeSpanMs": common_span,
             "networkLatencyMs": net_ms,
-            "prefillSource": "server" if use_server_prefill else ("client_latency_adjusted" if net_ms > 0 else "client"),
-            "decodeSource": "server" if use_server_decode else "client",
+            "prefillSource": "server" if use_server_prefill else "client",
+            "decodeSource": "server" if use_server_decode else "client_common_window",
             "effectiveConcurrency": (sum(durations) / span) if span > 0 else 0.0,
             "spanMs": span,
             "decodeSpanMs": decode_span,
@@ -221,10 +247,11 @@ class Aggregation:
             status = "partial"
         else:
             status = "ok"
+        clean_requests = [{k: v for k, v in r.items() if k != "events"} for r in requests]
         return {
             "concurrency": concurrency,
             "contextTokens": context_tokens,
-            "requests": requests,
+            "requests": clean_requests,
             "metrics": metrics,
             "status": status,
             "ts": int(time.time() * 1000),
@@ -298,6 +325,7 @@ class BenchRun:
             body["stream_options"] = {"include_usage": True}
         if self.cfg.get("ignoreEos"):
             body["ignore_eos"] = True
+        body["return_token_ids"] = True
         return body
 
     def _headers(self):
@@ -362,7 +390,7 @@ class BenchRun:
             "promptTokens": 0, "outputTokens": 0, "itls": [], "usage": None,
             "promptTokenSource": "estimate", "outputTokenSource": "estimate",
             "streamTps": 0.0, "httpStatus": 0, "loopInfo": None,
-            "serverPrefillMs": 0.0, "serverDecodeMs": 0.0,
+            "serverPrefillMs": 0.0, "serverDecodeMs": 0.0, "events": [],
         }
         if loop_guard is None:
             loop_guard = bool(self.cfg.get("loopGuard", True))
@@ -418,7 +446,8 @@ class BenchRun:
                     delta = first.get("delta") or first.get("message") or data.get("message") or {}
                     content = delta.get("content") or ""
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                    if content or reasoning:
+                    token_ids = first.get("token_ids") or delta.get("token_ids") or []
+                    if content or reasoning or token_ids:
                         now = time.perf_counter() * 1000.0
                         if not result["firstMs"]:
                             result["firstMs"] = now
@@ -428,6 +457,7 @@ class BenchRun:
                         last_arrival = now
                         result["content"] += content
                         result["reasoning"] += reasoning
+                        result["events"].append([now, len(token_ids) if token_ids else 1])
                         if loop_guard and len(result["content"]) + len(result["reasoning"]) - checked_len > 512:
                             checked_len = len(result["content"]) + len(result["reasoning"])
                             found = detect_loop(result["content"] + "\n" + result["reasoning"])
@@ -504,7 +534,13 @@ class BenchRun:
         else:
             result["firstMs"] = result["endMs"]
             result["ttftMs"] = result["endMs"] - result["startMs"]
-        result["streamTps"] = ((result["outputTokens"] or 0) / (result["decodeMs"] / 1000.0)
+        event_sum = sum(n for _, n in result["events"])
+        if result["outputTokens"] > 0 and event_sum > 0 and abs(event_sum - result["outputTokens"]) > 0.01:
+            scale = result["outputTokens"] / event_sum
+            result["events"] = [[t, n * scale] for t, n in result["events"]]
+        if not result["events"] and result["outputTokens"] > 0:
+            result["events"] = [[result["firstMs"] or result["endMs"], float(result["outputTokens"])]]
+        result["streamTps"] = (max(result["outputTokens"] - 1, 0) / (result["decodeMs"] / 1000.0)
                                if result["decodeMs"] > 0 else 0.0)
         result["itls"] = result["itls"][:4000]
         return result
@@ -550,11 +586,12 @@ class BenchRun:
     def run(self):
         try:
             self._log("Runner 开始：%s · 模型 %s" % (self.url, self.cfg.get("model")), "info")
+            self._log("Aggregate decode 使用公共窗口：等本格所有请求出首 token 后再采样", "info")
             self.network_latency_ms = self._measure_network_latency()
             if self.network_latency_ms > 0:
-                self._log("网络延迟（/models 探针）：%.2f ms，prefill 时间将扣除" % self.network_latency_ms, "info")
+                self._log("网络延迟（/models 探针）：%.2f ms（仅记录）" % self.network_latency_ms, "info")
             else:
-                self._log("网络延迟探针为 0（/models 不可达），prefill 不扣除", "warn")
+                self._log("网络延迟探针为 0（/models 不可达）", "warn")
             if self.cfg.get("calibrate"):
                 self._calibrate()
             if self.cfg.get("warmup"):

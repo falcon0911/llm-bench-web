@@ -1,6 +1,6 @@
 # LLM 推理矩阵压测台（前端直测版）
 
-浏览器打开就能测的推理性能压测台：填 **Base URL + 模型名**，跑「并发 × 上下文」矩阵，出 TTFT / ITL / 单流 tok/s / 墙钟总吞吐 / 有效并发曲线。
+浏览器打开就能测的推理性能压测台：填 **Base URL + 模型名**，跑「并发 × 上下文」矩阵，出 TTFT / ITL / 单流 tok/s / Aggregate decode / 有效并发曲线。
 
 零依赖、零构建、单页静态部署；需要高并发时再起一个本地 Python Runner（同样零第三方依赖）。
 
@@ -13,7 +13,7 @@
 
 - **两种数据源**：浏览器直连（GitHub Pages 可跑）／ 本地 Runner（突破浏览器约 6 个连接的限制，支持 50+ 并发）
 - **矩阵**：任意并发梯度 × 任意上下文长度 × 输出 token 数 × 每格重复次数
-- **指标**：TTFT（P50/P90/P99）、ITL（P50/P90/P99、CV）、单流 decode、墙钟 decode、E2E 吞吐、有效并发 (X/Y)*
+- **指标**：TTFT（P50/P90/P99）、ITL（P50/P90/P99、CV）、单流 decode、Aggregate decode（公共窗口）、E2E 吞吐、有效并发 (X/Y)*
 - **提示词 token 校准**：用服务端返回的 usage.prompt_tokens 反推字符/token 比例；每条提示词带唯一 nonce，避免前缀缓存命中
 - **死循环熔断**：末尾周期性重复检测，命中即中止并标记失败
 - **矩阵总览**：行 = 上下文，列 = Prefill(C1) + C1…Cn；32 列自动紧凑，一屏放下不横向拖动；点格看详情
@@ -86,16 +86,16 @@ llm_decode_bench.py --port 8000 --api-key *** \
 |---|---|
 | TTFT | t_first,i − t_start,i；表格显示平均值，同时保留 P50/P90/P99 |
 | ITL | 相邻流式 chunk 到达间隔；表格显示平均值，同时保留 P50/P90/P99 |
-| 网络延迟 | GET /v1/models 探测 3 次，去掉极值后取均值（对齐 llm_test_backend.py） |
-| 单流 tok/s | completion_tokens / max(t_end,i − t_first,i, 1ms) |
-| 墙钟 decode | Σ completion_tokens / max(max(t_end) − min(t_first), 1ms)，**不做单流相加** |
-| E2E 吞吐 | Σ completion_tokens / max(max(t_end) − min(t_start) − 网络延迟, 1ms) |
-| Prefill 吞吐 | Σ prompt_tokens / max(max(t_first) − min(t_start) − 网络延迟, 1ms) |
+| 网络延迟 | GET /v1/models 探测 3 次，去掉极值后取均值（只记录，不参与 prefill 扣减） |
+| 单流 tok/s | (completion_tokens − 1) / max(t_end,i − t_first,i, 1ms) |
+| Aggregate decode | 公共窗口内 token / max(min(t_end) − max(t_first), 1ms)；窗口从「所有请求都出首 token」开始，**不做单流相加** |
+| E2E 吞吐 | Σ completion_tokens / max(max(t_end) − min(t_start), 1ms) |
+| Prefill 吞吐 | Σ prompt_tokens / max(max(t_first) − min(t_start), 1ms) |
 | 有效并发 | Σ(t_end,i − t_start,i) / (max(t_end) − min(t_start))；低于配置并发 80% 时标 (X/Y)* |
 
 token 数优先取服务端 usage（流式需服务端支持 stream_options.include_usage）；拿不到时按字符估算，并在明细里标 ≈。
 
-表格口径对齐本地 `llm_speedtest/python/llm_test_backend.py`：TTFT / ITL 显示平均值（P50/P90/P99 仍保留；其中 ITL 平均 = 各请求 ITL 均值的平均，与 Python 表格一致）；Prefill 时间扣除 `/v1/models` 探测的网络延迟；输出速度 = Σ输出 token / max(max(t_end) − min(t_first), 1ms)；单流速度 = completion_tokens / max(t_end − t_first, 1ms)；Ollama/llama.cpp 有服务端 timing 时优先用服务端 prefill/decode 时间。
+表格口径对齐本地 `千问4-35B-A3B-FP8-flare/06-benchmark/benchmark_prefill.py` 与 `benchmark_ds41_decode.py`：TTFT / ITL 显示平均值（P50/P90/P99 仍保留；ITL 平均 = 各请求 ITL 均值的平均）；Prefill = prompt tokens / 首 token 端到端时间；Aggregate decode 使用公共解码窗口（等所有 prefill 完成后再采样，max(首 token) → min(结束)），避免高并发长上下文时把别人的 prefill 算进解码时间；单流 = (tokens−1) / decode；Ollama/llama.cpp 有服务端 timing 时优先用服务端时间。
 
 ## 部署到 GitHub Pages
 
