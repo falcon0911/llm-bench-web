@@ -77,6 +77,8 @@ input[type=number]{max-width:100%}
 .check:hover{border-color:#2a3b58}
 
 .url-preview{margin-top:14px;font-size:11.5px;color:var(--dim);border-top:1px dashed var(--line-soft);padding-top:11px;overflow-wrap:anywhere}
+.config-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:11px;flex-wrap:wrap}
+.config-actions .check{padding:7px 10px}
 .url-preview code{color:#9fc3ff;font-size:11.5px}
 
 .btn{

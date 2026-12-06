@@ -17,6 +17,7 @@
 - **提示词 token 校准**：用服务端返回的 usage.prompt_tokens 反推字符/token 比例；每条提示词带唯一 nonce，避免前缀缓存命中
 - **死循环熔断**：末尾周期性重复检测，命中即中止并标记失败
 - **矩阵总览**：行 = 上下文，列 = Prefill(C1) + C1…Cn；32 列自动紧凑，一屏放下不横向拖动；点格看详情
+- **连接记忆**：勾选后把 host/path/API Key/model/Runner 地址存本机 localStorage，下次打开直接测；一键清除
 - **结果**：5 张曲线、明细表、逐请求详情、CSV/JSON 导出、Markdown 复制、localStorage 历史（最多 8 条）
 - **兼容**：OpenAI 兼容接口（vLLM / SGLang / llama.cpp server / LM Studio 等）与 Ollama /api/chat
 
@@ -137,7 +138,7 @@ python3 runner.py --host 0.0.0.0 --port 18787
 - 浏览器 HTTP/1.1 单域名约 6 个并发连接；HTTP/2 端点可更高，但取决于服务端。
 - 客户端计时包含网络与网关；与引擎侧 Prometheus 指标会有差异，属于正常现象。
 - 流式 ITL 是 chunk 间隔；服务端一次 flush 多个 token 时会偏高。
-- API Key 只存页面内存，不写 localStorage、不写 URL；但浏览器直连意味着 Key 会进入浏览器，公共机器上请用 Runner 或在网关注入。
+- API Key 默认只在页面内存；勾选「记住连接与 API Key」后以**明文**存本机 localStorage（方便下次打开直接测），点「清除记忆」删除。公共电脑/不可信环境不要勾选；也不要把 Key 放进 URL。
 - 自签 HTTPS 证书需要先在浏览器里信任，否则 fetch 会失败。
 - 提示词按字符比例近似目标 token 数；Excel 级别的精确 token 对齐需要服务端 tokenizer。
 

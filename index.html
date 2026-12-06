@@ -47,7 +47,7 @@
         <small>Ollama 填 /api/chat</small>
       </label>
       <label class="field">
-        <span>API Key <em>可选，仅存内存</em></span>
+        <span>API Key <em>可选，勾选后存本机</em></span>
         <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false"/>
       </label>
       <label class="field span2">
@@ -82,6 +82,10 @@
       </div>
     </div>
     <div class="url-preview">实际请求：<code id="urlPreview">—</code></div>
+    <div class="config-actions">
+      <label class="check"><input type="checkbox" id="rememberConn" checked/><span>记住连接与 API Key（只存本机浏览器）</span></label>
+      <button class="btn small ghost" id="btnForget" type="button">清除记忆</button>
+    </div>
   </section>
 
   <section class="card" id="matrixCard">

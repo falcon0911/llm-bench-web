@@ -9,11 +9,12 @@
     running: false, aborted: false, cells: [], config: null,
     runId: '', startedAt: 0, done: 0, total: 0,
     charsPerToken: 4, history: [], view: 'live',
-    streamAbort: null, external: null, mode: 'direct', networkLatencyMs: 0
+    streamAbort: null, external: null, mode: 'direct', networkLatencyMs: 0, savedRunnerUrl: ''
   };
 
   const COLORS = ['#4f8cff', '#22d3ee', '#a78bfa', '#34d399', '#f5b942', '#f87171', '#f472b6', '#93c5fd'];
   const HIST_KEY = 'llm_bench_web_history_v1';
+  const CONN_KEY = 'llm_bench_web_connection_v1';
   const MAX_HISTORY = 8;
 
   document.addEventListener('DOMContentLoaded', init);
@@ -22,6 +23,7 @@
     bind();
     loadHistory();
     applyDefaults();
+    restoreConnection();
     applyQuery();
     maybeAutoRunner();
     syncMode();
@@ -51,6 +53,20 @@
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
     $('#btnClearLog').addEventListener('click', () => { $('#log').innerHTML = ''; });
     $('#btnRunnerCheck').addEventListener('click', checkRunner);
+    ['#host', '#path', '#apiKey', '#model', '#runnerUrl'].forEach(sel => {
+      $(sel).addEventListener('input', saveConnection);
+    });
+    ['#runMode', '#rememberConn'].forEach(sel => {
+      $(sel).addEventListener('change', () => {
+        if (sel === '#rememberConn' && !$('#rememberConn').checked) {
+          clearConnection(true);
+          return;
+        }
+        syncMode();
+        saveConnection();
+      });
+    });
+    $('#btnForget').addEventListener('click', () => clearConnection(false));
     $$('#chartsCard canvas').forEach(canvas => {
       canvas.addEventListener('mousemove', onChartMove);
       canvas.addEventListener('mouseleave', hideTooltip);
@@ -109,6 +125,39 @@
     else { pill.textContent = '浏览器直连'; pill.classList.remove('runner'); }
   }
 
+  function restoreConnection() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(CONN_KEY) || 'null'); }
+    catch (e) { saved = null; }
+    if (!saved) return;
+    const set = (id, key) => { if (saved[key] !== undefined && saved[key] !== null) $('#' + id).value = saved[key]; };
+    set('host', 'host'); set('path', 'path'); set('apiKey', 'apiKey'); set('model', 'model');
+    set('runnerUrl', 'runnerUrl');
+    if (saved.mode) $('#runMode').value = saved.mode;
+    state.savedRunnerUrl = saved.runnerUrl || '';
+    $('#rememberConn').checked = true;
+    updateUrlPreview();
+    log('已恢复上次连接（含 API Key，仅存本机浏览器）', 'info');
+  }
+
+  function saveConnection() {
+    if (!$('#rememberConn') || !$('#rememberConn').checked) return;
+    const data = {
+      host: $('#host').value, path: $('#path').value, apiKey: $('#apiKey').value,
+      model: $('#model').value, mode: $('#runMode').value, runnerUrl: $('#runnerUrl').value
+    };
+    try { localStorage.setItem(CONN_KEY, JSON.stringify(data)); }
+    catch (e) { /* 隐私模式或配额满时静默失败 */ }
+  }
+
+  function clearConnection(silent) {
+    localStorage.removeItem(CONN_KEY);
+    state.savedRunnerUrl = '';
+    $('#apiKey').value = '';
+    if (!silent) toast('已清除本机保存的连接与 API Key');
+    else toast('已关闭记忆，并清除本机 Key');
+  }
+
   function applyDefaults() {
     const d = Object.assign({}, window.BENCH_DEFAULTS || {}, window.BENCH_DEFAULTS_LOCAL || {});
     const set = (id, key) => { if (d[key] !== undefined && d[key] !== null) $('#' + id).value = d[key]; };
@@ -129,7 +178,12 @@
     const h = location.hostname;
     if (!h || h === 'localhost' || h === '::1') return;
     const isPrivate = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(h) || /\.local$/i.test(h);
-    if (!isPrivate) return; // 公网页面保持 127.0.0.1，指向访问者自己的 runner
+    if (!isPrivate) {
+      // 公网页面默认浏览器直连；Runner 模式需要访问者本机有 Python Runner
+      if (!$('#runMode').value || $('#runMode').value === 'runner') $('#runMode').value = 'direct';
+      return;
+    }
+    if (state.savedRunnerUrl && !q.has('runnerUrl')) return;
     $('#runnerUrl').value = location.port === '18787'
       ? location.origin
       : (location.protocol + '//' + h + ':18787');
@@ -217,6 +271,7 @@
     if (state.running) return;
     let cfg;
     try { cfg = readConfig(); } catch (e) { toast(e.message); log(e.message, 'err'); return; }
+    saveConnection();
 
     state.running = true; state.aborted = false; state.cells = []; state.view = 'live';
     state.config = cfg; state.startedAt = Date.now(); state.done = 0;
@@ -868,7 +923,7 @@
       <ul>
         <li><strong>浏览器直连</strong>：HTTP/1.1 下单域名约 6 个并发连接，超过会排队；高并发请用本地 Runner（Python 线程池，无此限制）。</li>
         <li><strong>CORS</strong>：页面域名必须在服务端的允许列表里（vLLM 用 <code>--allowed-origins</code>，或同源部署）。Ollama 需 <code>OLLAMA_ORIGINS</code>。</li>
-        <li><strong>API Key</strong>：只保存在当前页面内存，不写 localStorage；不要把它放进 URL。</li>
+        <li><strong>API Key</strong>：默认只在页面内存；勾选「记住连接与 API Key」后会以明文存入本机 localStorage，方便下次直接测。公共电脑不要勾选；「清除记忆」会删掉保存的 Key。</li>
         <li><strong>token 精度</strong>：服务端不返回 usage 时，token 数为估算；ITL 是 chunk 间隔，不是严格的逐 token 间隔。</li>
         <li><strong>死循环熔断</strong>：检测末尾周期性重复（周期 ≤64、重复 ≥8 次、长度 ≥512 字符），命中即中止该请求并标记失败。</li>
       </ul>
