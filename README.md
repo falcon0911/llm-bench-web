@@ -4,10 +4,17 @@
 
 零依赖、零构建、单页静态部署；需要高并发时再起一个本地 Python Runner（同样零第三方依赖）。
 
-对标并借鉴了：
+## 上游与致谢
 
-- [local-inference-lab/llm-inference-bench](https://github.com/local-inference-lab/llm-inference-bench)：并发 × 上下文的矩阵测法、TTFT/ITL、墙钟吞吐、有效并发
-- [gengchaogit/llm_speedtest](https://github.com/gengchaogit/llm_speedtest)：浏览器直测的产品形态、服务端 usage/校准、历史与导出
+本项目不是任何上游项目的 fork，代码为独立实现；以下项目的**指标口径、矩阵设计或产品形态**影响了本工具：
+
+| 上游 | 作者 / 组织 | License | 参考内容 |
+|---|---|---|---|
+| [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) 的 `benchmark_prefill.py`、`benchmark_ds41_decode.py` | NVIDIA Corporation | Apache-2.0 | Aggregate decode 公共解码窗口（max 首 token → min 结束，窗口内 token 计数）、Prefill 端到端采样 |
+| [local-inference-lab/llm-inference-bench](https://github.com/local-inference-lab/llm-inference-bench) | local-inference-lab | 仓库未声明（以原仓库为准） | 并发 × 上下文矩阵、TTFT/ITL、有效并发方法论 |
+| [gengchaogit/llm_speedtest](https://github.com/gengchaogit/llm_speedtest) | gengchaogit；原作者：纸鸢随风（B站）、DeepSeek-R1-0528 | MIT | 浏览器直测产品形态、token 校准、历史与导出 |
+
+更正式的第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。如果以后直接复用上游代码，会保留文件头的 SPDX 标识，并在 `THIRD_PARTY_NOTICES.md` 中附上完整许可证文本；当前是实现层面的参考，没有直接复制代码。
 
 ## 功能
 
@@ -155,4 +162,4 @@ mock_server.py      假 OpenAI SSE 服务（用于验证页面）
 
 ## License
 
-MIT。指标口径与产品形态参考上述两个开源项目，代码为独立实现。
+MIT。指标口径与产品形态参考 [上游与致谢](#上游与致谢) 中列出的项目，代码为独立实现；第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
